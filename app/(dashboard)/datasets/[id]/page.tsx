@@ -1,0 +1,244 @@
+import { createClient } from "@/lib/supabase/server";
+import { notFound } from "next/navigation";
+import Link from "next/link";
+import { Button } from "@/components/ui/button";
+import {
+  Card,
+  CardContent,
+} from "@/components/ui/card";
+import {
+  Calendar,
+  FileSpreadsheet,
+  Link2,
+  MessageSquare,
+  Plus,
+} from "lucide-react";
+import UploadDialog from "@/components/upload/UploadDialog";
+import DatasetTabs from "@/components/datasets/DatasetTabs";
+import DeleteDatasetButton from "@/components/datasets/DeleteDatasetButton";
+
+interface SchemaMeta {
+  name: string;
+  original_name: string;
+  type: string;
+  distinct_count: number;
+  min: string | number | null;
+  max: string | number | null;
+  sample_values: string[];
+}
+
+interface DataSource {
+  id: string;
+  file_name: string;
+  file_type: string;
+  table_name: string;
+  schema_meta: SchemaMeta[];
+  row_count: number;
+  last_updated_at: string;
+  created_at: string;
+}
+
+interface ColumnLink {
+  id: string;
+  source_a_id: string;
+  source_b_id: string;
+  source_a_col: string;
+  source_b_col: string;
+  link_type: string;
+  ai_confidence: number;
+  excluded_columns?: { source_id: string; column: string }[];
+}
+
+interface Dataset {
+  id: string;
+  name: string;
+  created_at: string;
+  data_sources: DataSource[];
+}
+
+export default async function DatasetDetailPage({
+  params,
+}: {
+  params: Promise<{ id: string }>;
+}) {
+  const { id } = await params;
+  const supabase = await createClient();
+
+  const { data: dataset } = await supabase
+    .from("datasets")
+    .select("*, data_sources(*)")
+    .eq("id", id)
+    .single();
+
+  if (!dataset) notFound();
+
+  const ds = dataset as Dataset;
+
+  const sourceIds = ds.data_sources.map((s) => s.id);
+  const { data: links } = sourceIds.length
+    ? await supabase
+        .from("column_links")
+        .select("*")
+        .or(
+          `source_a_id.in.(${sourceIds.join(",")}),source_b_id.in.(${sourceIds.join(",")})`
+        )
+    : { data: [] };
+
+  const columnLinks = (links ?? []) as ColumnLink[];
+
+  // Fetch remote datasets involved in joins (other side of the wire)
+  const remoteSourceIds = new Set<string>();
+  for (const link of columnLinks) {
+    if (!sourceIds.includes(link.source_a_id)) remoteSourceIds.add(link.source_a_id);
+    if (!sourceIds.includes(link.source_b_id)) remoteSourceIds.add(link.source_b_id);
+  }
+
+  interface RemoteDataset {
+    id: string;
+    name: string;
+    schema: { name: string; original_name?: string; type: string }[];
+    totalRows: number;
+    fileCount: number;
+  }
+
+  // Map source IDs → dataset IDs (for local + remote)
+  const srcToDsMap = new Map<string, string>();
+  for (const src of ds.data_sources) srcToDsMap.set(src.id, id);
+
+  const connectedDatasets: RemoteDataset[] = [];
+  if (remoteSourceIds.size > 0) {
+    const { data: remoteSources } = await supabase
+      .from("data_sources")
+      .select("id, dataset_id, schema_meta, row_count")
+      .in("id", Array.from(remoteSourceIds));
+
+    for (const rs of remoteSources ?? []) {
+      srcToDsMap.set(rs.id, (rs as { dataset_id: string }).dataset_id);
+    }
+
+    const remoteDatasetIds = new Set(
+      (remoteSources ?? []).map((s: { dataset_id: string }) => s.dataset_id)
+    );
+
+    if (remoteDatasetIds.size > 0) {
+      const { data: remoteDsList } = await supabase
+        .from("datasets")
+        .select("id, name, data_sources(id, schema_meta, row_count)")
+        .in("id", Array.from(remoteDatasetIds));
+
+      for (const rds of remoteDsList ?? []) {
+        const rdsSources = (rds.data_sources ?? []) as {
+          id: string;
+          schema_meta: { name: string; original_name?: string; type: string }[];
+          row_count: number;
+        }[];
+        const colMap = new Map<string, { name: string; original_name?: string; type: string }>();
+        for (const src of rdsSources) {
+          for (const col of src.schema_meta ?? []) {
+            if (!colMap.has(col.name)) colMap.set(col.name, col);
+          }
+        }
+        connectedDatasets.push({
+          id: rds.id,
+          name: rds.name,
+          schema: Array.from(colMap.values()),
+          totalRows: rdsSources.reduce((s: number, src: { row_count: number }) => s + (src.row_count ?? 0), 0),
+          fileCount: rdsSources.length,
+        });
+      }
+    }
+  }
+
+  // Extract excluded columns from all links, mapped to dataset level
+  const excludedColSet = new Set<string>();
+  const excludedColumns: { datasetId: string; column: string }[] = [];
+  for (const link of columnLinks) {
+    for (const e of link.excluded_columns ?? []) {
+      const dsId = srcToDsMap.get(e.source_id) ?? e.source_id;
+      const key = `${dsId}::${e.column}`;
+      if (!excludedColSet.has(key)) {
+        excludedColSet.add(key);
+        excludedColumns.push({ datasetId: dsId, column: e.column });
+      }
+    }
+  }
+
+  const createdAt = new Date(ds.created_at).toLocaleDateString(undefined, {
+    year: "numeric",
+    month: "long",
+    day: "numeric",
+  });
+
+  return (
+    <div className="container mx-auto space-y-6 py-8">
+      <div className="flex items-center justify-between">
+        <div>
+          <h1 className="text-2xl font-bold">{ds.name}</h1>
+          <p className="mt-1 flex items-center gap-1 text-sm text-muted-foreground">
+            <Calendar className="h-3.5 w-3.5" />
+            Created {createdAt}
+          </p>
+        </div>
+        <div className="flex items-center gap-2">
+          <Link href={`/datasets/${ds.id}/link`}>
+            <Button variant="outline" size="sm">
+              <Link2 className="mr-1.5 h-4 w-4" />
+              Join Data
+              {columnLinks.length > 0 && (
+                <span className="ml-1.5 inline-flex h-5 min-w-5 items-center justify-center rounded-full bg-primary px-1 text-[10px] font-bold text-primary-foreground">
+                  {columnLinks.length}
+                </span>
+              )}
+            </Button>
+          </Link>
+          <Link href={`/chat/${ds.id}`}>
+            <Button variant="outline" size="sm">
+              <MessageSquare className="mr-1.5 h-4 w-4" />
+              Open in Chat
+            </Button>
+          </Link>
+          <UploadDialog datasetId={ds.id} datasetName={ds.name}>
+            <Button size="sm">
+              <Plus className="mr-1.5 h-4 w-4" />
+              Add Data Source
+            </Button>
+          </UploadDialog>
+          <DeleteDatasetButton
+            datasetId={ds.id}
+            datasetName={ds.name}
+            sourceCount={ds.data_sources.length}
+            joinCount={columnLinks.length}
+          />
+        </div>
+      </div>
+
+      {ds.data_sources.length === 0 ? (
+        <Card>
+          <CardContent className="flex flex-col items-center gap-3 py-12">
+            <FileSpreadsheet className="h-10 w-10 text-muted-foreground" />
+            <p className="text-sm text-muted-foreground">
+              No data sources yet. Upload a file to get started.
+            </p>
+          </CardContent>
+        </Card>
+      ) : (
+        <DatasetTabs
+          datasetId={ds.id}
+          datasetName={ds.name}
+          sources={ds.data_sources.map((source) => ({
+            id: source.id,
+            fileName: source.file_name,
+            fileType: source.file_type,
+            tableName: source.table_name,
+            schemaMeta: source.schema_meta ?? [],
+            rowCount: source.row_count,
+            lastUpdatedAt: source.last_updated_at,
+          }))}
+          columnLinks={columnLinks}
+          connectedDatasets={connectedDatasets}
+          excludedColumns={excludedColumns}
+        />
+      )}
+    </div>
+  );
+}
