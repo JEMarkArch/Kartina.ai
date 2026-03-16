@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState, useRef, useCallback, useMemo } from "react";
+import { useClient } from "@/components/providers/ClientProvider";
 import Link from "next/link";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
@@ -76,6 +77,7 @@ const JOIN_LABELS: Record<string, string> = {
 // ─── Component ────────────────────────────────────────────────────
 
 export default function DataLakeView({ userId }: { userId: string }) {
+  const { currentClient } = useClient();
 
   const [stats, setStats] = useState<Stats | null>(null);
   const [datasetInfos, setDatasetInfos] = useState<DatasetInfo[]>([]);
@@ -106,7 +108,8 @@ export default function DataLakeView({ userId }: { userId: string }) {
   // ─── Data fetch ────────────────────────────────────────────────
 
   useEffect(() => {
-    fetch("/api/datalake")
+    const controller = new AbortController();
+    fetch("/api/datalake", { signal: controller.signal })
       .then((r) => r.json())
       .then((data) => {
         setStats(data.stats);
@@ -115,9 +118,12 @@ export default function DataLakeView({ userId }: { userId: string }) {
         setExcludedColumns(data.excludedColumns ?? []);
       })
       .catch((err) => {
-        console.error("Failed to load datalake:", err);
+        if (err?.name !== "AbortError") {
+          console.error("Failed to load datalake:", err);
+        }
       })
       .finally(() => setLoading(false));
+    return () => controller.abort();
   }, []);
 
   // ─── Auto-load preview when joins exist ─────────────────────
@@ -179,9 +185,9 @@ export default function DataLakeView({ userId }: { userId: string }) {
         const supabase = createClient();
         const { data: conv, error } = await supabase
           .from("conversations")
-          .insert({ owner_id: userId, title: null, model_used: "claude-sonnet-4-20250514" })
+          .insert({ owner_id: userId, workspace_id: currentClient?.id, title: null, model_used: "claude-sonnet-4-20250514" } as any)
           .select("id")
-          .single();
+          .single() as unknown as { data: { id: string } | null; error: { message: string } | null };
         if (error || !conv) {
           setMessages((prev) => [
             ...prev,

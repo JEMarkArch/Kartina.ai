@@ -1,9 +1,11 @@
-import { createClient } from "@/lib/supabase/server";
 import { createAdminClient } from "@/lib/supabase/admin";
+import { getClientContext, handleClientError } from "@/lib/client-context";
+import { requireRole } from "@/lib/permissions";
 import { createSSEStream } from "@/lib/ai/stream";
 import { validateQuery } from "@/lib/sql/query-validator";
 import { executeQuery } from "@/lib/sql/query-executor";
 import Anthropic from "@anthropic-ai/sdk";
+import type { Json } from "@/lib/supabase/database.types";
 
 const EXECUTE_SQL_TOOL: Anthropic.Tool = {
   name: "execute_sql",
@@ -115,17 +117,23 @@ Dataset: "${datasetName}"
 ${sourceDescriptions}
 ${viewNote}
 
-Guidelines:
+MANDATORY RESPONSE FLOW — follow these steps for EVERY data question:
+1. QUERY: Use execute_sql to fetch the relevant data. Always do this first.
+2. CHART: Use render_chart to create AT LEAST one visualization of the results. NEVER skip this step. Create MULTIPLE charts when different views would add value (e.g. a time-series line chart AND a breakdown pie chart AND a top-N bar chart). Use the full range of Highcharts types: line, column, bar, pie, area, scatter, heatmap, treemap, funnel, gauge, etc.
+3. ANALYZE: Write a thorough text analysis AFTER all charts discussing trends, outliers, comparisons, and actionable takeaways. NEVER skip this step.
+
+NEVER respond with only SQL query results and no chart. NEVER respond with charts and no text analysis.
+If you call execute_sql, you MUST follow it with render_chart. If you render charts, you MUST follow with a text paragraph analyzing the results.
+
+Additional guidelines:
 - Write PostgreSQL-compatible SELECT queries only
-- CRITICAL: Always use the exact column names shown in quotes above (e.g. "date", "cost"). These are the actual PostgreSQL column names. The original file headers may differ from the database column names.
-- Always quote column names with double quotes in SQL (e.g. SELECT "date", "impressions" FROM ...)
-- Use the execute_sql tool to run queries, then analyze and summarize the results
-- CHARTS: Proactively create charts whenever they would help — do NOT wait for the user to ask. When analyzing data, create multiple charts that each show a different angle (e.g. a trend line AND a composition pie chart AND a top-N bar chart). Use the full range of Highcharts types: line, column, bar, pie, area, scatter, heatmap, treemap, funnel, gauge, etc.
+- CRITICAL: Always use the exact column names shown in quotes above (e.g. "date", "cost"). These are the actual PostgreSQL column names.
+- Always quote column names with double quotes in SQL
 - CHART CAPTIONS vs ANALYSIS: Each chart's insight_summary is a SHORT one-sentence caption shown beneath the chart. Your full interpretation and analysis must be written as a separate text response AFTER all render_chart calls. Never put your detailed analysis inside insight_summary.
-- RESPONSE STRUCTURE: 1) Query the data, 2) Render chart(s) with short captions, 3) Write a thorough text analysis discussing what the charts reveal — trends, outliers, comparisons, and actionable takeaways.
 - If a query fails, explain the error and try an alternative approach
 - Keep responses focused on data insights — lead with analysis, not just raw numbers
-- For maximum efficiency, whenever you need to perform multiple independent operations, invoke all relevant tools simultaneously rather than sequentially`;
+- For maximum efficiency, invoke multiple independent tools simultaneously rather than sequentially
+- When the user asks to build or create a dashboard, use the build_dashboard tool to assemble all relevant charts and insights into a new dashboard`;
 }
 
 function buildDataLakePrompt(
@@ -172,20 +180,135 @@ Available tables:
 ${sourceDescriptions}
 ${linkDesc}
 
-Guidelines:
+MANDATORY RESPONSE FLOW — follow these steps for EVERY data question:
+1. QUERY: Use execute_sql to fetch the relevant data. Always do this first.
+2. CHART: Use render_chart to create AT LEAST one visualization of the results. NEVER skip this step. Create MULTIPLE charts when different views would add value (e.g. a time-series line chart AND a breakdown pie chart AND a top-N bar chart). Use the full range of Highcharts types: line, column, bar, pie, area, scatter, heatmap, treemap, funnel, gauge, etc.
+3. ANALYZE: Write a thorough text analysis AFTER all charts discussing trends, outliers, comparisons, and actionable takeaways. NEVER skip this step.
+
+NEVER respond with only SQL query results and no chart. NEVER respond with charts and no text analysis.
+If you call execute_sql, you MUST follow it with render_chart. If you render charts, you MUST follow with a text paragraph analyzing the results.
+
+Additional guidelines:
 - Write PostgreSQL-compatible SELECT queries only
-- CRITICAL: Always use the exact column names shown in quotes above (e.g. "date", "cost"). These are the actual PostgreSQL column names. The original file headers may differ from the database column names.
-- Always quote column names with double quotes in SQL (e.g. SELECT "date", "impressions" FROM ...)
+- CRITICAL: Always use the exact column names shown in quotes above (e.g. "date", "cost"). These are the actual PostgreSQL column names.
+- Always quote column names with double quotes in SQL
 - You can JOIN across any tables using the known relationships above
-- Use the execute_sql tool to run queries, then analyze and summarize the results
-- CHARTS: Proactively create charts whenever they would help — do NOT wait for the user to ask. When analyzing data, create multiple charts that each show a different angle (e.g. a trend line AND a composition pie chart AND a top-N bar chart). Use the full range of Highcharts types: line, column, bar, pie, area, scatter, heatmap, treemap, funnel, gauge, etc.
 - CHART CAPTIONS vs ANALYSIS: Each chart's insight_summary is a SHORT one-sentence caption shown beneath the chart. Your full interpretation and analysis must be written as a separate text response AFTER all render_chart calls. Never put your detailed analysis inside insight_summary.
-- RESPONSE STRUCTURE: 1) Query the data, 2) Render chart(s) with short captions, 3) Write a thorough text analysis discussing what the charts reveal — trends, outliers, comparisons, and actionable takeaways.
 - If a query fails, explain the error and try an alternative approach
 - Think of ALL the data as one unified data lake — help the user discover cross-dataset insights
 - Keep responses focused on data insights — lead with analysis, not just raw numbers
-- For maximum efficiency, whenever you need to perform multiple independent operations, invoke all relevant tools simultaneously rather than sequentially`;
+- For maximum efficiency, invoke multiple independent tools simultaneously rather than sequentially
+- When the user asks to build or create a dashboard, use the build_dashboard tool to assemble all relevant charts and insights into a new dashboard`;
 }
+
+const BUILD_DASHBOARD_TOOL: Anthropic.Tool = {
+  name: "build_dashboard",
+  description:
+    "Create a new dashboard populated with charts and text widgets from the current conversation's analysis. " +
+    "Use this when the user asks you to 'build a dashboard', 'create a dashboard', or 'make a dashboard'. " +
+    "Include all relevant charts and insights you've generated so far. Give it a descriptive title. " +
+    "Each widget needs a type, position (grid coordinates), and appropriate config.",
+  input_schema: {
+    type: "object" as const,
+    properties: {
+      title: {
+        type: "string",
+        description: "Dashboard title (descriptive, e.g. 'Q4 Campaign Performance Overview')",
+      },
+      widgets: {
+        type: "array",
+        description: "Array of widgets to place on the dashboard",
+        items: {
+          type: "object",
+          properties: {
+            widget_type: {
+              type: "string",
+              enum: ["chart", "title", "text"],
+              description: "Type of widget",
+            },
+            chart_config: {
+              type: "object",
+              description: "Highcharts config (required for chart widgets)",
+            },
+            source_query: {
+              type: "string",
+              description: "SQL query that produced the chart data (for chart widgets)",
+            },
+            text_content: {
+              type: "string",
+              description: "Text content (for title/text widgets)",
+            },
+            position: {
+              type: "object",
+              properties: {
+                x: { type: "number", description: "Grid x position (0-11)" },
+                y: { type: "number", description: "Grid y position" },
+                w: { type: "number", description: "Width in grid units (1-12)" },
+                h: { type: "number", description: "Height in grid units (min 2)" },
+              },
+              required: ["x", "y", "w", "h"],
+            },
+          },
+          required: ["widget_type", "position"],
+        },
+      },
+    },
+    required: ["title", "widgets"],
+    additionalProperties: false,
+  },
+};
+
+const EDIT_DASHBOARD_TOOL: Anthropic.Tool = {
+  name: "edit_dashboard",
+  description:
+    "Add, update, or remove widgets on the user's currently open dashboard. " +
+    "Use this when the user asks you to edit, modify, add to, or remove from their active dashboard. " +
+    "For 'add': provide widget_type and config. For 'update': provide widget_id and fields to change. " +
+    "For 'remove': provide widget_id.",
+  input_schema: {
+    type: "object" as const,
+    properties: {
+      action: {
+        type: "string",
+        enum: ["add", "update", "remove"],
+        description: "The edit action to perform",
+      },
+      widget_id: {
+        type: "string",
+        description: "ID of existing widget (required for update/remove)",
+      },
+      widget_type: {
+        type: "string",
+        enum: ["chart", "title", "text", "image"],
+        description: "Widget type (required for add)",
+      },
+      chart_config: {
+        type: "object",
+        description: "Highcharts config (for chart widgets)",
+      },
+      source_query: {
+        type: "string",
+        description: "SQL query (for chart widgets)",
+      },
+      text_content: {
+        type: "string",
+        description: "Text content (for title/text widgets)",
+      },
+      position: {
+        type: "object",
+        properties: {
+          x: { type: "number" },
+          y: { type: "number" },
+          w: { type: "number" },
+          h: { type: "number" },
+        },
+        description: "Grid position",
+      },
+    },
+    required: ["action"],
+    additionalProperties: false,
+  },
+};
 
 const SET_DASHBOARD_FILTER_TOOL: Anthropic.Tool = {
   name: "set_dashboard_filter",
@@ -220,6 +343,7 @@ const SET_DASHBOARD_FILTER_TOOL: Anthropic.Tool = {
 /* eslint-disable @typescript-eslint/no-explicit-any */
 
 const MAX_ROWS_FOR_AI = 50;
+const MAX_ROWS_FOR_STORAGE = 200;
 
 /**
  * Truncate tool results so they fit within Anthropic's context window.
@@ -249,7 +373,28 @@ function summarizeToolResult(toolName: string, res: Record<string, unknown> | un
     return JSON.stringify(summary);
   }
 
-  return JSON.stringify(res);
+  const json = JSON.stringify(res);
+  if (json.length > 32_000) {
+    return JSON.stringify({ summary: "Result too large to include in AI context", keys: Object.keys(res) });
+  }
+  return json;
+}
+
+/**
+ * Create a compact version of a tool result for persistent storage in the
+ * messages table. Full query data is streamed to the client over SSE; only a
+ * capped subset is kept in the DB to avoid multi-hundred-KB JSONB rows.
+ */
+function compactToolResult(res: Record<string, unknown>): Record<string, unknown> {
+  if (!res.rows || !Array.isArray(res.rows)) return res;
+  const rows = res.rows as unknown[][];
+  if (rows.length <= MAX_ROWS_FOR_STORAGE) return res;
+  return {
+    ...res,
+    rows: rows.slice(0, MAX_ROWS_FOR_STORAGE),
+    rowCount: res.rowCount,
+    truncatedForStorage: true,
+  };
 }
 
 /**
@@ -396,17 +541,14 @@ function reconstructAnthropicMessages(
 }
 
 export async function POST(request: Request) {
-  const supabase = await createClient();
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
-
-  if (!user) {
-    return new Response(JSON.stringify({ error: "Unauthorized" }), {
-      status: 401,
-      headers: { "Content-Type": "application/json" },
-    });
+  let ctx;
+  try {
+    ctx = await getClientContext();
+    requireRole(ctx.role, "chat");
+  } catch (err) {
+    return handleClientError(err);
   }
+  const user = ctx.user;
 
   const body = await request.json();
   const { conversationId, datasetId, message, model, datalake, sourceId, dashboardId } = body;
@@ -426,18 +568,36 @@ export async function POST(request: Request) {
   }
 
   const admin = createAdminClient();
+
+  const { data: conversation } = await admin
+    .from("conversations")
+    .select("id")
+    .eq("id", conversationId)
+    .eq("workspace_id", ctx.clientId)
+    .single();
+
+  if (!conversation) {
+    return new Response(JSON.stringify({ error: "Conversation not found" }), {
+      status: 403,
+      headers: { "Content-Type": "application/json" },
+    });
+  }
   let systemPrompt: string;
 
   if (datalake) {
     const { data: allDatasets } = await admin
       .from("datasets")
       .select("id, name, data_sources(id, file_name, table_name, schema_meta, row_count)")
-      .eq("owner_id", user.id);
+      .eq("workspace_id", ctx.clientId);
 
-    const { data: allLinks } = await admin
-      .from("column_links")
-      .select("*")
-      .eq("owner_id", user.id);
+    const datasetIds = (allDatasets ?? []).map((ds) => ds.id);
+
+    const { data: allLinks } = datasetIds.length > 0
+      ? await admin
+          .from("column_links")
+          .select("*")
+          .in("dataset_id", datasetIds)
+      : { data: [] };
 
     const allSources = (allDatasets ?? []).flatMap((ds) =>
       ((ds.data_sources ?? []) as {
@@ -475,12 +635,12 @@ export async function POST(request: Request) {
     const { data: dataset } = await admin
       .from("datasets")
       .select("name")
-      .eq("id", source.dataset_id)
+      .eq("id", source.dataset_id!)
       .single();
 
     systemPrompt = buildSystemPrompt(
       `${dataset?.name ?? "Dataset"} — ${source.file_name}`,
-      [source],
+      [source as unknown as { file_name: string; table_name: string; schema_meta: Array<{ name: string; original_name?: string; type: string; distinct_count?: number; sample_values?: string[] }>; row_count: number }],
       "",
       []
     );
@@ -511,7 +671,7 @@ export async function POST(request: Request) {
     const viewName = `dv_${datasetId.replace(/-/g, "").slice(0, 12)}`;
     systemPrompt = buildSystemPrompt(
       dataset.name,
-      dataSources,
+      dataSources as unknown as Array<{ file_name: string; table_name: string; schema_meta: Array<{ name: string; original_name?: string; type: string; distinct_count?: number; sample_values?: string[] }>; row_count: number }>,
       viewName,
       columnLinks ?? []
     );
@@ -531,7 +691,7 @@ export async function POST(request: Request) {
   });
 
   const anthropicMessages: Anthropic.MessageParam[] = reconstructAnthropicMessages(
-    existingMessages ?? []
+    (existingMessages ?? []) as { role: string; content: any }[]
   );
   anthropicMessages.push({ role: "user", content: message });
 
@@ -554,9 +714,10 @@ export async function POST(request: Request) {
         let localIdx = -1;
         let stopReason: string | null = null;
 
-        const tools: Anthropic.Tool[] = [EXECUTE_SQL_TOOL, RENDER_CHART_TOOL];
+        const tools: Anthropic.Tool[] = [EXECUTE_SQL_TOOL, RENDER_CHART_TOOL, BUILD_DASHBOARD_TOOL];
         if (dashboardId) {
           tools.push(SET_DASHBOARD_FILTER_TOOL);
+          tools.push(EDIT_DASHBOARD_TOOL);
         }
 
         const response = await anthropic.messages.create({
@@ -667,6 +828,164 @@ export async function POST(request: Request) {
                   tool_name: "set_dashboard_filter",
                   result: filterResult,
                 });
+              } else if (block.name === "build_dashboard") {
+                const title = typeof input.title === "string" ? input.title : "Untitled Dashboard";
+                const widgetDefs = Array.isArray(input.widgets) ? input.widgets as Record<string, unknown>[] : [];
+
+                try {
+                  const { data: newDash, error: dashErr } = await admin
+                    .from("dashboards")
+                    .insert({
+                      title,
+                      owner_id: user.id,
+                      workspace_id: ctx.clientId,
+                      dataset_id: datalake ? null : (datasetId ?? null),
+                      scope: datalake ? "datalake" : "dataset",
+                    })
+                    .select("id")
+                    .single();
+
+                  if (dashErr || !newDash) throw new Error(dashErr?.message ?? "Failed to create dashboard");
+
+                  const widgetInserts = widgetDefs.map((w, idx) => {
+                    const pos = (w.position ?? {}) as Record<string, number>;
+                    return {
+                      id: crypto.randomUUID(),
+                      dashboard_id: newDash.id,
+                      owner_id: user.id,
+                      widget_type: (w.widget_type as string) ?? "chart",
+                      chart_config: (w.chart_config ?? {}) as unknown as Json,
+                      source_query: (w.source_query as string) ?? null,
+                      text_content: (w.text_content as string) ?? null,
+                      position: {
+                        x: pos.x ?? 0,
+                        y: pos.y ?? (idx * 4),
+                        w: pos.w ?? 6,
+                        h: pos.h ?? 4,
+                      },
+                    };
+                  });
+
+                  if (widgetInserts.length > 0) {
+                    await admin.from("widgets").insert(widgetInserts);
+                  }
+
+                  const buildResult = { dashboard_id: newDash.id, title, widget_count: widgetInserts.length };
+                  toolResults.set(block.id, buildResult);
+
+                  writer.writeEvent({
+                    type: "dashboard_created",
+                    dashboardId: newDash.id,
+                    title,
+                  });
+                  writer.writeEvent({
+                    type: "tool_result",
+                    tool_use_id: block.id,
+                    tool_name: "build_dashboard",
+                    result: buildResult,
+                  });
+                } catch (e) {
+                  const errResult = { error: e instanceof Error ? e.message : "Failed to build dashboard" };
+                  toolResults.set(block.id, errResult);
+                  writer.writeEvent({
+                    type: "tool_result",
+                    tool_use_id: block.id,
+                    tool_name: "build_dashboard",
+                    result: errResult,
+                  });
+                }
+              } else if (block.name === "edit_dashboard") {
+                const action = typeof input.action === "string" ? input.action : "add";
+                const widgetId = typeof input.widget_id === "string" ? input.widget_id : undefined;
+                const targetDashId = dashboardId;
+
+                try {
+                  if (!targetDashId) throw new Error("No active dashboard");
+
+                  if (action === "add") {
+                    const pos = (input.position ?? {}) as Record<string, number>;
+                    const newWidget = {
+                      id: crypto.randomUUID(),
+                      dashboard_id: targetDashId,
+                      owner_id: user.id,
+                      widget_type: (input.widget_type as string) ?? "chart",
+                      chart_config: (input.chart_config ?? {}) as unknown as Json,
+                      source_query: (input.source_query as string) ?? null,
+                      text_content: (input.text_content as string) ?? null,
+                      position: {
+                        x: pos.x ?? 0,
+                        y: pos.y ?? 100,
+                        w: pos.w ?? 6,
+                        h: pos.h ?? 4,
+                      },
+                    };
+
+                    const { error: insErr } = await admin.from("widgets").insert(newWidget);
+                    if (insErr) throw new Error(insErr.message);
+
+                    const editResult = { success: true, action: "add", widget: newWidget };
+                    toolResults.set(block.id, editResult);
+                    writer.writeEvent({ type: "dashboard_edited", action: "add", widget: newWidget });
+                    writer.writeEvent({
+                      type: "tool_result",
+                      tool_use_id: block.id,
+                      tool_name: "edit_dashboard",
+                      result: editResult,
+                    });
+                  } else if (action === "update" && widgetId) {
+                    const updates: Record<string, unknown> = {};
+                    if (input.chart_config) updates.chart_config = input.chart_config;
+                    if (input.source_query !== undefined) updates.source_query = input.source_query;
+                    if (input.text_content !== undefined) updates.text_content = input.text_content;
+                    if (input.position) updates.position = input.position;
+                    if (input.widget_type) updates.widget_type = input.widget_type;
+
+                    const { error: upErr } = await admin
+                      .from("widgets")
+                      .update(updates)
+                      .eq("id", widgetId)
+                      .eq("dashboard_id", targetDashId);
+                    if (upErr) throw new Error(upErr.message);
+
+                    const editResult = { success: true, action: "update", widget_id: widgetId, updates };
+                    toolResults.set(block.id, editResult);
+                    writer.writeEvent({ type: "dashboard_edited", action: "update", widget_id: widgetId, updates });
+                    writer.writeEvent({
+                      type: "tool_result",
+                      tool_use_id: block.id,
+                      tool_name: "edit_dashboard",
+                      result: editResult,
+                    });
+                  } else if (action === "remove" && widgetId) {
+                    const { error: delErr } = await admin
+                      .from("widgets")
+                      .delete()
+                      .eq("id", widgetId)
+                      .eq("dashboard_id", targetDashId);
+                    if (delErr) throw new Error(delErr.message);
+
+                    const editResult = { success: true, action: "remove", widget_id: widgetId };
+                    toolResults.set(block.id, editResult);
+                    writer.writeEvent({ type: "dashboard_edited", action: "remove", widget_id: widgetId });
+                    writer.writeEvent({
+                      type: "tool_result",
+                      tool_use_id: block.id,
+                      tool_name: "edit_dashboard",
+                      result: editResult,
+                    });
+                  } else {
+                    throw new Error(`Invalid action '${action}' or missing widget_id`);
+                  }
+                } catch (e) {
+                  const errResult = { error: e instanceof Error ? e.message : "Failed to edit dashboard" };
+                  toolResults.set(block.id, errResult);
+                  writer.writeEvent({
+                    type: "tool_result",
+                    tool_use_id: block.id,
+                    tool_name: "edit_dashboard",
+                    result: errResult,
+                  });
+                }
               }
             }
           } else if (event.type === "message_delta") {
@@ -688,7 +1007,7 @@ export async function POST(request: Request) {
                     type: "tool_result",
                     tool_use_id: block.id,
                     tool_name: block.name,
-                    result: res,
+                    result: compactToolResult(res),
                   });
                 }
               }
@@ -737,7 +1056,7 @@ export async function POST(request: Request) {
           conversation_id: conversationId,
           owner_id: user.id,
           role: "assistant",
-          content: allBlocks,
+          content: allBlocks as unknown as Json,
         })
         .select("id")
         .single();
@@ -804,7 +1123,7 @@ export async function POST(request: Request) {
           conversation_id: conversationId,
           owner_id: user.id,
           role: "assistant",
-          content: allBlocks,
+          content: allBlocks as unknown as Json,
         });
       } catch {
         /* best-effort save */

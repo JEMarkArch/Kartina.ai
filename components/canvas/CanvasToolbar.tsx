@@ -2,6 +2,7 @@
 
 import { useState, useRef } from "react";
 import { createClient } from "@/lib/supabase/client";
+import type { Json } from "@/lib/supabase/database.types";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import {
@@ -22,8 +23,11 @@ import {
   Undo2,
   Redo2,
   Plus,
+  Globe,
+  BookCheck,
 } from "lucide-react";
 import { useCanvasStore, type Widget } from "./useCanvasStore";
+import { useClient } from "@/components/providers/ClientProvider";
 import { cn } from "@/lib/utils";
 import { toast } from "sonner";
 
@@ -34,6 +38,8 @@ interface CanvasToolbarProps {
   mode: "builder" | "viewer";
   onModeChange: (mode: "builder" | "viewer") => void;
   onAddWidget?: () => void;
+  isPublished?: boolean;
+  onPublishChange?: (published: boolean) => void;
 }
 
 export default function CanvasToolbar({
@@ -43,6 +49,8 @@ export default function CanvasToolbar({
   mode,
   onModeChange,
   onAddWidget,
+  isPublished = false,
+  onPublishChange,
 }: CanvasToolbarProps) {
   const {
     widgets,
@@ -59,7 +67,9 @@ export default function CanvasToolbar({
   const [imageUrl, setImageUrl] = useState("");
   const [imageCaption, setImageCaption] = useState("");
   const [uploading, setUploading] = useState(false);
+  const [publishing, setPublishing] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const { can } = useClient();
 
   function addSimpleWidget(
     type: "text" | "title",
@@ -143,9 +153,8 @@ export default function CanvasToolbar({
       const supabase = createClient();
       const layoutMap = Object.fromEntries(layout.map((l) => [l.i, l]));
 
-      const { error: dashErr } = await supabase
-        .from("dashboards")
-        .update({ layout })
+      const { error: dashErr } = await (supabase.from("dashboards") as any)
+        .update({ layout: layout as unknown as Json })
         .eq("id", dashboardId);
 
       if (dashErr) {
@@ -161,15 +170,15 @@ export default function CanvasToolbar({
             dashboard_id: dashboardId,
             owner_id: dashboardOwnerId,
             widget_type: widget.widget_type,
-            chart_config: widget.chart_config,
+            chart_config: widget.chart_config as unknown as Json,
             text_content: widget.text_content,
             source_query: widget.source_query,
-            position: pos
+            position: (pos
               ? { x: pos.x, y: pos.y, w: pos.w, h: pos.h }
-              : widget.position,
+              : widget.position) as unknown as Json,
             filter_scope: widget.filter_scope,
-            style_overrides: widget.style_overrides,
-          });
+            style_overrides: (widget.style_overrides ?? null) as unknown as Json,
+          } as any);
         })
       );
 
@@ -299,6 +308,41 @@ export default function CanvasToolbar({
             <Button variant="ghost" size="icon" className="h-7 w-7" onClick={redo} title="Redo">
               <Redo2 className="h-3.5 w-3.5" />
             </Button>
+
+            {can("dashboards.publish") && onPublishChange && (
+              <Button
+                variant={isPublished ? "outline" : "default"}
+                size="sm"
+                className="gap-1 text-xs"
+                disabled={publishing}
+                onClick={async () => {
+                  setPublishing(true);
+                  try {
+                    const supabase = createClient();
+                    const newVal = !isPublished;
+                    const { error } = await supabase
+                      .from("dashboards")
+                      .update({ is_published: newVal } as any)
+                      .eq("id", dashboardId);
+                    if (error) {
+                      toast.error("Failed to update publish state");
+                    } else {
+                      onPublishChange(newVal);
+                      toast.success(newVal ? "Dashboard published" : "Dashboard unpublished");
+                    }
+                  } finally {
+                    setPublishing(false);
+                  }
+                }}
+              >
+                {publishing ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <BookCheck className="h-3.5 w-3.5" />
+                )}
+                {isPublished ? "Unpublish" : "Publish"}
+              </Button>
+            )}
 
             <Button size="sm" onClick={handleSave} disabled={!isDirty || saving} className="gap-1 text-xs">
               {saving ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Save className="h-3.5 w-3.5" />}

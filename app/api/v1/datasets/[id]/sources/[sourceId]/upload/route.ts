@@ -36,7 +36,7 @@ export async function POST(
     .select("id, dataset_id, owner_id")
     .eq("id", sourceId)
     .eq("dataset_id", id)
-    .eq("owner_id", auth.userId)
+    .eq("workspace_id", auth.workspaceId)
     .single();
 
   if (!source) {

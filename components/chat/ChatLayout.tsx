@@ -1,7 +1,6 @@
 "use client";
 
 import { useState, useEffect, useCallback, useRef, memo } from "react";
-import { createClient } from "@/lib/supabase/client";
 import ConversationSidebar from "./ConversationSidebar";
 import MessageList from "./MessageList";
 import ChatInput from "./ChatInput";
@@ -56,6 +55,7 @@ interface ChatLayoutProps {
   userId: string;
   datalake?: boolean;
   sourceId?: string;
+  workspaceId?: string;
 }
 
 export default memo(function ChatLayout({ dataset, userId, datalake, sourceId }: ChatLayoutProps) {
@@ -69,39 +69,26 @@ export default memo(function ChatLayout({ dataset, userId, datalake, sourceId }:
   const [canvasOpen, setCanvasOpen] = useState(false);
   const [pendingChart, setPendingChart] = useState<DragChartPayload | null>(null);
 
-  const supabaseRef = useRef(createClient());
-
   const fetchConversations = useCallback(async () => {
-    const sb = supabaseRef.current;
-    let query = sb
-      .from("conversations")
-      .select("id, title, model_used, pinned, created_at")
-      .eq("owner_id", userId)
-      .order("pinned", { ascending: false })
-      .order("created_at", { ascending: false });
-
+    const params = new URLSearchParams();
     if (datalake) {
-      query = query.is("dataset_id", null);
+      params.set("datalake", "true");
     } else {
-      query = query.eq("dataset_id", dataset.id);
+      params.set("datasetId", dataset.id);
     }
-
-    const { data } = await query;
-    if (data) {
-      setConversations(data.map((c) => ({ ...c, pinned: c.pinned ?? false })));
-    }
-  }, [dataset.id, userId, datalake]);
+    const res = await fetch(`/api/conversations?${params}`);
+    if (!res.ok) return;
+    const json = await res.json();
+    setConversations(json.conversations ?? []);
+  }, [dataset.id, datalake]);
 
   const fetchMessages = useCallback(
     async (conversationId: string) => {
-      const { data } = await supabaseRef.current
-        .from("messages")
-        .select("id, role, content, created_at")
-        .eq("conversation_id", conversationId)
-        .order("created_at", { ascending: true });
-
-      if (data) {
-        setMessages(data as Message[]);
+      const res = await fetch(`/api/messages?conversationId=${conversationId}`);
+      if (!res.ok) return;
+      const json = await res.json();
+      if (json.messages) {
+        setMessages(json.messages);
       }
     },
     []
@@ -120,33 +107,32 @@ export default memo(function ChatLayout({ dataset, userId, datalake, sourceId }:
     }
   }, [activeConversationId, fetchMessages]);
 
-  const handleNewConversation = async () => {
-    try {
-      const { data, error } = await supabaseRef.current
-        .from("conversations")
-        .insert({
-          dataset_id: datalake ? null : dataset.id,
-          owner_id: userId,
-          title: null,
-          model_used: "claude-sonnet-4-20250514",
-          pinned: false,
-        })
-        .select("id, title, model_used, pinned, created_at")
-        .single();
+  const createConversation = useCallback(async () => {
+    const res = await fetch("/api/conversations", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        datasetId: datalake ? null : dataset.id,
+        datalake: !!datalake,
+      }),
+    });
+    if (!res.ok) return null;
+    const json = await res.json();
+    return json.conversation as Conversation | null;
+  }, [dataset.id, datalake]);
 
-      if (data && !error) {
-        setConversations((prev) => [{ ...data, pinned: false }, ...prev]);
-        setActiveConversationId(data.id);
-        setMessages([]);
-      }
-    } catch {
-      // network error creating conversation
+  const handleNewConversation = async () => {
+    const conv = await createConversation();
+    if (conv) {
+      setConversations((prev) => [conv, ...prev]);
+      setActiveConversationId(conv.id);
+      setMessages([]);
     }
   };
 
   const handleDeleteConversation = async (id: string) => {
-    const { error } = await supabaseRef.current.from("conversations").delete().eq("id", id);
-    if (!error) {
+    const res = await fetch(`/api/conversations?id=${id}`, { method: "DELETE" });
+    if (res.ok) {
       setConversations((prev) => prev.filter((c) => c.id !== id));
       if (activeConversationId === id) {
         setActiveConversationId(null);
@@ -158,11 +144,12 @@ export default memo(function ChatLayout({ dataset, userId, datalake, sourceId }:
   const handleRenameConversation = async (id: string, title: string) => {
     const trimmed = title.trim();
     if (!trimmed) return;
-    const { error } = await supabaseRef.current
-      .from("conversations")
-      .update({ title: trimmed })
-      .eq("id", id);
-    if (!error) {
+    const res = await fetch("/api/conversations", {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ id, title: trimmed }),
+    });
+    if (res.ok) {
       setConversations((prev) =>
         prev.map((c) => (c.id === id ? { ...c, title: trimmed } : c))
       );
@@ -173,11 +160,12 @@ export default memo(function ChatLayout({ dataset, userId, datalake, sourceId }:
     const conv = conversations.find((c) => c.id === id);
     if (!conv) return;
     const newPinned = !conv.pinned;
-    const { error } = await supabaseRef.current
-      .from("conversations")
-      .update({ pinned: newPinned })
-      .eq("id", id);
-    if (!error) {
+    const res = await fetch("/api/conversations", {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ id, pinned: newPinned }),
+    });
+    if (res.ok) {
       setConversations((prev) =>
         prev.map((c) => (c.id === id ? { ...c, pinned: newPinned } : c))
       );
@@ -196,22 +184,11 @@ export default memo(function ChatLayout({ dataset, userId, datalake, sourceId }:
     let conversationId = activeConversationId;
 
     if (!conversationId) {
-      const { data, error } = await supabaseRef.current
-        .from("conversations")
-        .insert({
-          dataset_id: datalake ? null : dataset.id,
-          owner_id: userId,
-          title: null,
-          model_used: "claude-sonnet-4-20250514",
-          pinned: false,
-        })
-        .select("id, title, model_used, pinned, created_at")
-        .single();
-
-      if (error || !data) return;
-      conversationId = data.id;
-      setConversations((prev) => [{ ...data, pinned: false }, ...prev]);
-      setActiveConversationId(data.id);
+      const conv = await createConversation();
+      if (!conv) return;
+      conversationId = conv.id;
+      setConversations((prev) => [conv, ...prev]);
+      setActiveConversationId(conv.id);
     }
 
     const userMessage: Message = {
@@ -349,6 +326,12 @@ export default memo(function ChatLayout({ dataset, userId, datalake, sourceId }:
                     : c
                 )
               );
+            } else if (event.type === "dashboard_created") {
+              assistantContent.push({
+                type: "text",
+                text: `\n\n**Dashboard created:** [${event.title ?? "New Dashboard"}](/dashboards/${event.dashboardId})`,
+              });
+              scheduleRender();
             } else if (event.type === "error") {
               assistantContent.push({
                 type: "text",

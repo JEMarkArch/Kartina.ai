@@ -3,6 +3,7 @@ import { createAdminClient } from "@/lib/supabase/admin";
 
 interface ApiAuthResult {
   userId: string;
+  workspaceId: string;
   scopes: string[];
 }
 
@@ -19,7 +20,7 @@ export async function authenticateApiKey(
 
   const { data: apiKey } = await admin
     .from("api_keys")
-    .select("id, owner_id, scopes, expires_at")
+    .select("id, owner_id, workspace_id, scopes, expires_at")
     .eq("key_hash", keyHash)
     .maybeSingle();
 
@@ -36,6 +37,7 @@ export async function authenticateApiKey(
 
   return {
     userId: apiKey.owner_id,
+    workspaceId: apiKey.workspace_id,
     scopes: apiKey.scopes ?? [],
   };
 }

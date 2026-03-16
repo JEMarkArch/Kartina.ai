@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
-import { createClient } from "@/lib/supabase/server";
+import { getClientContext, handleClientError } from "@/lib/client-context";
+import { requireRole } from "@/lib/permissions";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { executeAdminQuery } from "@/lib/sql/admin-query";
 
@@ -16,32 +17,33 @@ interface SchemaMeta {
 }
 
 export async function GET() {
-  const supabase = await createClient();
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
-  if (!user) {
-    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  let ctx;
+  try {
+    ctx = await getClientContext();
+    requireRole(ctx.role, "datasets.read");
+  } catch (err) {
+    return handleClientError(err);
   }
 
   const admin = createAdminClient();
 
-  const { data: allLinks } = await admin
-    .from("column_links")
-    .select("*")
-    .eq("owner_id", user.id);
-
-  if (!allLinks?.length) {
-    return NextResponse.json({ rows: [], columns: [], totalRows: 0 });
-  }
-
-  // Fetch all datasets with their sources
+  // Fetch all datasets with their sources first (column_links is scoped by dataset_id, not workspace_id)
   const { data: datasets } = await admin
     .from("datasets")
     .select("id, name, data_sources(id, table_name, file_name, schema_meta)")
-    .eq("owner_id", user.id);
+    .eq("workspace_id", ctx.clientId);
 
   if (!datasets?.length) {
+    return NextResponse.json({ rows: [], columns: [], totalRows: 0 });
+  }
+
+  const datasetIds = datasets.map((ds) => ds.id);
+  const { data: allLinks } = await admin
+    .from("column_links")
+    .select("*")
+    .in("dataset_id", datasetIds);
+
+  if (!allLinks?.length) {
     return NextResponse.json({ rows: [], columns: [], totalRows: 0 });
   }
 
@@ -55,7 +57,7 @@ export async function GET() {
     }>();
 
     for (const ds of datasets) {
-      const sources = (ds.data_sources ?? []) as {
+      const sources = (ds.data_sources ?? []) as unknown as {
         id: string;
         table_name: string;
         schema_meta: SchemaMeta[];
@@ -83,15 +85,15 @@ export async function GET() {
     const dsLinks: { dsAId: string; dsBId: string; colA: string; colB: string; linkType: string }[] = [];
 
     for (const l of allLinks) {
-      const dsA = sourceToDataset.get(l.source_a_id);
-      const dsB = sourceToDataset.get(l.source_b_id);
+      const dsA = sourceToDataset.get(l.source_a_id ?? "");
+      const dsB = sourceToDataset.get(l.source_b_id ?? "");
       if (!dsA || !dsB) continue;
 
-      const key = [dsA, l.source_a_col, dsB, l.source_b_col].sort().join("::");
+      const key = [dsA, l.source_a_col ?? "", dsB, l.source_b_col ?? ""].sort().join("::");
       if (seenPairs.has(key)) continue;
       seenPairs.add(key);
 
-      dsLinks.push({ dsAId: dsA, dsBId: dsB, colA: l.source_a_col, colB: l.source_b_col, linkType: l.link_type });
+      dsLinks.push({ dsAId: dsA, dsBId: dsB, colA: l.source_a_col ?? "", colB: l.source_b_col ?? "", linkType: l.link_type ?? "inner" });
     }
 
     if (!dsLinks.length) {
@@ -194,10 +196,10 @@ export async function GET() {
     }
 
     const sql = `SELECT ${selectCols.map((c) => c.sql).join(", ")} FROM ${fromClause} LIMIT 50`;
-    const rows = (await executeAdminQuery(sql)) as Record<string, unknown>[];
+    const rows = (await executeAdminQuery(sql)) as unknown as Record<string, unknown>[];
 
     const countSql = `SELECT count(*)::int as total FROM ${fromClause}`;
-    const countResult = (await executeAdminQuery(countSql)) as { total: number }[] | null;
+    const countResult = (await executeAdminQuery(countSql)) as unknown as { total: number }[] | null;
     const totalRows = Array.isArray(countResult) ? countResult[0]?.total ?? 0 : 0;
 
     return NextResponse.json({

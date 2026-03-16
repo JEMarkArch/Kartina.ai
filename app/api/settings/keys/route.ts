@@ -1,29 +1,25 @@
 import { NextResponse } from "next/server";
-import { createClient } from "@/lib/supabase/server";
+import { getClientContext, handleClientError } from "@/lib/client-context";
+import { requireRole } from "@/lib/permissions";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { encrypt, decrypt } from "@/lib/encryption";
 
 const VALID_PROVIDERS = new Set(["openai", "google"]);
 
-async function getUser() {
-  const supabase = await createClient();
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
-  return user;
-}
-
 export async function GET() {
-  const user = await getUser();
-  if (!user) {
-    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  let ctx;
+  try {
+    ctx = await getClientContext();
+    requireRole(ctx.role, "settings");
+  } catch (err) {
+    return handleClientError(err);
   }
 
   const admin = createAdminClient();
   const { data: keys } = await admin
     .from("user_api_keys")
     .select("provider")
-    .eq("user_id", user.id);
+    .eq("owner_id", ctx.user.id);
 
   const providers: Record<string, boolean> = {};
   for (const provider of VALID_PROVIDERS) {
@@ -34,9 +30,12 @@ export async function GET() {
 }
 
 export async function POST(request: Request) {
-  const user = await getUser();
-  if (!user) {
-    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  let ctx;
+  try {
+    ctx = await getClientContext();
+    requireRole(ctx.role, "settings");
+  } catch (err) {
+    return handleClientError(err);
   }
 
   const body = await request.json();
@@ -56,7 +55,7 @@ export async function POST(request: Request) {
   const { data: existing } = await admin
     .from("user_api_keys")
     .select("id")
-    .eq("user_id", user.id)
+    .eq("owner_id", ctx.user.id)
     .eq("provider", provider)
     .single();
 
@@ -67,7 +66,7 @@ export async function POST(request: Request) {
       .eq("id", existing.id);
   } else {
     await admin.from("user_api_keys").insert({
-      user_id: user.id,
+      owner_id: ctx.user.id,
       provider,
       encrypted_key: encrypted,
     });
@@ -77,9 +76,12 @@ export async function POST(request: Request) {
 }
 
 export async function DELETE(request: Request) {
-  const user = await getUser();
-  if (!user) {
-    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  let ctx;
+  try {
+    ctx = await getClientContext();
+    requireRole(ctx.role, "settings");
+  } catch (err) {
+    return handleClientError(err);
   }
 
   const body = await request.json();
@@ -93,7 +95,7 @@ export async function DELETE(request: Request) {
   await admin
     .from("user_api_keys")
     .delete()
-    .eq("user_id", user.id)
+    .eq("owner_id", ctx.user.id)
     .eq("provider", provider);
 
   return NextResponse.json({ success: true });

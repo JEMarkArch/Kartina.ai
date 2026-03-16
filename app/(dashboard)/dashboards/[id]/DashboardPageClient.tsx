@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback } from "react";
+import { useState, useCallback } from "react";
 import ChatCanvasLayout from "@/components/shared/ChatCanvasLayout";
 import DashboardChat from "@/components/canvas/DashboardChat";
 import { useCanvasStore } from "@/components/canvas/useCanvasStore";
@@ -24,6 +24,7 @@ export default function DashboardPageClient({
   userId,
   isOwner,
 }: DashboardPageClientProps) {
+  const [chatCollapsed, setChatCollapsed] = useState(false);
   const datasetId = (dashboard.dataset_id as string) ?? "__datalake__";
   const scope = (dashboard.scope as string) ?? "dataset";
   const sourceId = dashboard.source_id as string | null;
@@ -50,6 +51,7 @@ export default function DashboardPageClient({
         datasetId={datasetId}
         dashboard={dashboard as any}
         isOwner={isOwner}
+        chatCollapsed={chatCollapsed}
         chatWidthPercent={28}
       >
         <DashboardChat
@@ -59,6 +61,7 @@ export default function DashboardPageClient({
           scope={scope}
           sourceId={sourceId}
           onFilterUpdate={handleFilterUpdate}
+          onCollapsedChange={setChatCollapsed}
         />
       </ChatCanvasLayout>
     </div>

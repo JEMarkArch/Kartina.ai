@@ -376,7 +376,7 @@ export default function DataTableView({
                 const rowCtid = getRowCtid(row);
                 return (
                   <tr
-                    key={rowIdx}
+                    key={rowCtid || `${page}-${rowIdx}`}
                     className="border-b last:border-0 hover:bg-muted/30"
                   >
                     <td className="px-3 py-1.5 text-xs tabular-nums text-muted-foreground">

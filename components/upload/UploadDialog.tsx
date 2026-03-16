@@ -126,7 +126,7 @@ export default function UploadDialog({
       if (data.warnings?.length) {
         setWarnings(data.warnings);
       }
-      if (data.sources?.length === 0) {
+      if (!data.sources || data.sources.length === 0) {
         throw new Error(
           data.warnings?.join("; ") || "Upload failed — no data was saved"
         );

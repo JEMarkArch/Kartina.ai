@@ -18,18 +18,18 @@ export async function GET(request: Request) {
     const processed: string[] = [];
 
     for (const report of reports ?? []) {
-      const dashboardId = report.dashboard_id;
+      const dashboardId = report.dashboard_id!;
       const recipient = report.recipient_email;
 
       const { data: dashboard } = await admin
         .from("dashboards")
-        .select("id, name")
+        .select("id, title")
         .eq("id", dashboardId)
         .single();
 
       if (!dashboard) continue;
 
-      const html = `<h1>${dashboard.name ?? "Dashboard"}</h1><p>Your scheduled report is ready. View it in the app.</p>`;
+      const html = `<h1>${dashboard.title ?? "Dashboard"}</h1><p>Your scheduled report is ready. View it in the app.</p>`;
 
       processed.push(report.id);
     }

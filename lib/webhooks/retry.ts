@@ -56,7 +56,7 @@ export async function retryFailedDeliveries(): Promise<number> {
       .update({
         status,
         response_code: responseCode,
-        attempts: delivery.attempts + 1,
+        attempts: (delivery.attempts ?? 0) + 1,
       })
       .eq("id", delivery.id);
 

@@ -7,7 +7,11 @@ const TAG_LENGTH = 16;
 function getKey(): Buffer {
   const key = process.env.ENCRYPTION_KEY;
   if (!key) throw new Error("ENCRYPTION_KEY env var is not set");
-  return Buffer.from(key, "hex");
+  const buf = Buffer.from(key, "hex");
+  if (buf.length !== 32) {
+    throw new Error(`ENCRYPTION_KEY must be 32 bytes (64 hex chars), got ${buf.length} bytes`);
+  }
+  return buf;
 }
 
 export function encrypt(plaintext: string): string {

@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
-import { createClient } from "@/lib/supabase/server";
+import { getClientContext, handleClientError } from "@/lib/client-context";
+import { requireRole } from "@/lib/permissions";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { decrypt } from "@/lib/encryption";
 import { getConnectorProvider } from "@/lib/connectors/registry";
@@ -12,12 +13,12 @@ export async function POST(
   request: Request,
   { params }: { params: Promise<{ id: string }> }
 ) {
-  const supabase = await createClient();
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
-  if (!user) {
-    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  let ctx;
+  try {
+    ctx = await getClientContext();
+    requireRole(ctx.role, "connectors");
+  } catch (err) {
+    return handleClientError(err);
   }
 
   const { id } = await params;
@@ -25,9 +26,10 @@ export async function POST(
 
   try {
     const { data: connector, error: fetchError } = await admin
-      .from("connectors")
+      .from("data_connectors")
       .select("*")
       .eq("id", id)
+      .eq("workspace_id", ctx.clientId)
       .single();
 
     if (fetchError || !connector) {
@@ -38,21 +40,21 @@ export async function POST(
     }
 
     await admin
-      .from("connectors")
-      .update({ status: "syncing", last_sync_started_at: new Date().toISOString() })
+      .from("data_connectors")
+      .update({ last_sync_status: "in_progress" })
       .eq("id", id);
 
-    const provider = getConnectorProvider(connector.type);
+    const provider = getConnectorProvider(connector.connector_type);
     if (!provider) {
-      throw new Error(`Unknown connector type: ${connector.type}`);
+      throw new Error(`Unknown connector type: ${connector.connector_type}`);
     }
 
     const credentials: DecryptedCredentials = JSON.parse(
-      decrypt(connector.credentials_encrypted)
+      decrypt(connector.credentials_enc!)
     );
 
     const files = await provider.listFiles(
-      connector.settings,
+      connector.config as Record<string, unknown>,
       credentials
     );
 
@@ -62,7 +64,7 @@ export async function POST(
 
     const targetFile = files[0];
     const fileBuffer = await provider.downloadFile(
-      connector.settings,
+      connector.config as Record<string, unknown>,
       credentials,
       targetFile.path
     );
@@ -71,7 +73,7 @@ export async function POST(
     const { headers, rows } = parsed;
 
     const tableName = sanitizeTableName(
-      `connector_${connector.name}_${generateShortId()}`
+      `connector_${connector.connector_type}_${generateShortId()}`
     );
 
     const colDefs = headers
@@ -105,21 +107,21 @@ export async function POST(
     }
 
     await admin
-      .from("connectors")
+      .from("data_connectors")
       .update({
-        status: "active",
+        last_sync_status: "success",
         last_sync_at: new Date().toISOString(),
-        last_sync_row_count: rows.length,
-        table_name: tableName,
       })
       .eq("id", id);
 
     await admin.from("connector_sync_logs").insert({
       connector_id: id,
+      owner_id: connector.owner_id,
+      trigger_type: "manual",
       status: "success",
-      rows_synced: rows.length,
+      rows_processed: rows.length,
       file_name: targetFile.name,
-      file_size: targetFile.size,
+      file_size_bytes: targetFile.size,
     });
 
     return NextResponse.json({
@@ -132,12 +134,14 @@ export async function POST(
     const message = err instanceof Error ? err.message : "Sync failed";
 
     await admin
-      .from("connectors")
-      .update({ status: "error", last_sync_error: message })
+      .from("data_connectors")
+      .update({ last_sync_status: "failed", last_sync_error: message })
       .eq("id", id);
 
     await admin.from("connector_sync_logs").insert({
       connector_id: id,
+      owner_id: ctx.user.id,
+      trigger_type: "manual",
       status: "error",
       error_message: message,
     });

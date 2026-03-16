@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
-import { createClient } from "@/lib/supabase/server";
+import { getClientContext, handleClientError } from "@/lib/client-context";
+import { requireRole } from "@/lib/permissions";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { executeAdminQuery } from "@/lib/sql/admin-query";
 
@@ -7,12 +8,12 @@ export async function POST(
   request: Request,
   { params }: { params: Promise<{ id: string }> }
 ) {
-  const supabase = await createClient();
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
-  if (!user) {
-    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  let ctx;
+  try {
+    ctx = await getClientContext();
+    requireRole(ctx.role, "datasets.write");
+  } catch (err) {
+    return handleClientError(err);
   }
 
   await params;
@@ -101,10 +102,10 @@ export async function POST(
 
     for (const [sid, src] of sourceMap) {
       const alias = aliases.get(sid)!;
-      const fileName = (src.file_name ?? src.table_name)
+      const fileName = ((src.file_name ?? src.table_name) ?? "")
         .replace(/\.[^.]+$/, "")
         .slice(0, 20);
-      const schema = (src.schema_meta ?? []) as {
+      const schema = (src.schema_meta ?? []) as unknown as {
         name: string;
         original_name: string;
         type: string;
@@ -183,10 +184,10 @@ export async function POST(
     const sqlSelect = selectCols.map((c) => c.sql).join(", ");
     const sql = `SELECT ${sqlSelect} FROM ${fromClause} LIMIT 20`;
 
-    const rows = (await executeAdminQuery(sql)) as Record<string, unknown>[];
+    const rows = (await executeAdminQuery(sql)) as unknown as Record<string, unknown>[];
 
     const countSql = `SELECT count(*)::int as total FROM ${fromClause}`;
-    const countResult = (await executeAdminQuery(countSql)) as
+    const countResult = (await executeAdminQuery(countSql)) as unknown as
       | { total: number }[]
       | null;
     const totalRows = Array.isArray(countResult)

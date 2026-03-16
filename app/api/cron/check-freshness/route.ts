@@ -36,7 +36,7 @@ export async function GET(request: Request) {
       const { data: source } = await admin
         .from("data_sources")
         .select("id, file_name, owner_id, dataset_id, datasets(name)")
-        .eq("id", schedule.data_source_id)
+        .eq("id", schedule.data_source_id!)
         .single();
 
       if (!source) continue;

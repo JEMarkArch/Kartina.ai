@@ -15,7 +15,7 @@ export default async function SharedChatPage({ params }: Props) {
     .from("conversations")
     .select("id, title")
     .eq("share_token", token)
-    .single();
+    .single() as unknown as { data: { id: string; title: string | null } | null };
 
   if (!conversation) {
     return (
@@ -32,10 +32,12 @@ export default async function SharedChatPage({ params }: Props) {
     .from("messages")
     .select("id, role, content, created_at")
     .eq("conversation_id", conversation.id)
-    .order("created_at", { ascending: true });
+    .order("created_at", { ascending: true }) as unknown as {
+      data: { id: string; role: string | null; content: string | Record<string, unknown>[]; created_at: string }[] | null;
+    };
 
   const displayMessages = (messages ?? []).filter(
-    (m: { role: string }) => m.role === "user" || m.role === "assistant"
+    (m): m is typeof m & { role: string } => m.role === "user" || m.role === "assistant"
   );
 
   return (
@@ -48,7 +50,7 @@ export default async function SharedChatPage({ params }: Props) {
 
       <main className="flex-1 overflow-y-auto">
         <div className="mx-auto max-w-3xl space-y-1 py-4">
-          {displayMessages.map((msg: { id: string; role: string; content: string | Record<string, unknown>[] }) =>
+          {displayMessages.map((msg) =>
             msg.role === "user" ? (
               <UserMessage
                 key={msg.id}

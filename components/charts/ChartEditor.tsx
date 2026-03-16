@@ -12,9 +12,10 @@ import HighchartsWrapper from "./HighchartsWrapper";
 import ChartTypeGrid from "./ChartTypeGrid";
 import StyleEditor from "./StyleEditor";
 import AxesEditor from "./AxesEditor";
-import { X, Play, Loader2 } from "lucide-react";
+import { X, Play, Loader2, Sparkles, Code } from "lucide-react";
 import { cn } from "@/lib/utils";
 import type { Widget } from "@/components/canvas/useCanvasStore";
+import { useCanvasStore } from "@/components/canvas/useCanvasStore";
 
 interface WidgetConfig {
   widget_type: "chart" | "text" | "filter" | "title" | "image";
@@ -22,6 +23,7 @@ interface WidgetConfig {
   source_query: string;
   text_content?: string;
   style_overrides: Record<string, unknown>;
+  size?: { w: number; h: number };
 }
 
 interface LegendConfig {
@@ -83,6 +85,17 @@ export default function ChartEditor({
   const [caption, setCaption] = useState(widget?.text_content ?? "");
   const [rawJson, setRawJson] = useState("");
   const [jsonError, setJsonError] = useState<string | null>(null);
+
+  const layout = useCanvasStore((s) => s.layout);
+  const currentLayout = widget ? layout.find((l) => l.i === widget.id) : null;
+  const [widgetW, setWidgetW] = useState(currentLayout?.w ?? 6);
+  const [widgetH, setWidgetH] = useState(currentLayout?.h ?? 4);
+
+  const [dataMode, setDataMode] = useState<"manual" | "ai">("ai");
+  const [aiPrompt, setAiPrompt] = useState("");
+  const [aiLoading, setAiLoading] = useState(false);
+  const [aiError, setAiError] = useState<string | null>(null);
+  const [aiReasoning, setAiReasoning] = useState<string | null>(null);
 
   const buildChartOptions = useCallback(() => {
     const base: Record<string, unknown> = {
@@ -154,9 +167,9 @@ export default function ChartEditor({
     setQueryLoading(true);
     setQueryError(null);
     const supabase = createClient();
-    const { data, error } = await supabase.rpc("execute_query", {
+    const { data, error } = await (supabase.rpc as any)("execute_query", {
       query_text: query,
-    });
+    }) as { data: Record<string, unknown>[] | null; error: { message: string } | null };
     if (error) {
       setQueryError(error.message);
       setQueryResults(null);
@@ -178,6 +191,34 @@ export default function ChartEditor({
       setJsonError(null);
     } catch (e) {
       setJsonError(e instanceof Error ? e.message : "Invalid JSON");
+    }
+  }
+
+  async function generateSql() {
+    if (!aiPrompt.trim()) return;
+    setAiLoading(true);
+    setAiError(null);
+    setAiReasoning(null);
+    try {
+      const res = await fetch("/api/generate-sql", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ prompt: aiPrompt, datasetId }),
+      });
+      if (!res.ok) {
+        const json = await res.json().catch(() => ({}));
+        throw new Error(json.error || "Failed to generate SQL");
+      }
+      const json = await res.json();
+      if (json.sql) {
+        setQuery(json.sql);
+        setAiReasoning(json.reasoning ?? null);
+        setDataMode("manual");
+      }
+    } catch (e) {
+      setAiError(e instanceof Error ? e.message : "Failed to generate SQL");
+    } finally {
+      setAiLoading(false);
     }
   }
 
@@ -208,6 +249,7 @@ export default function ChartEditor({
       source_query: query,
       text_content: caption.trim() || undefined,
       style_overrides: styleOverrides,
+      size: { w: widgetW, h: widgetH },
     });
   }
 
@@ -243,6 +285,7 @@ export default function ChartEditor({
                 <TabsTrigger value="data">Data</TabsTrigger>
                 <TabsTrigger value="chart_type">Chart Type</TabsTrigger>
                 <TabsTrigger value="style">Style</TabsTrigger>
+                <TabsTrigger value="size">Size</TabsTrigger>
                 <TabsTrigger value="axes">Axes</TabsTrigger>
                 <TabsTrigger value="legend">Legend</TabsTrigger>
                 <TabsTrigger value="tooltip">Tooltip</TabsTrigger>
@@ -252,24 +295,117 @@ export default function ChartEditor({
               <div className="flex-1 overflow-y-auto p-4">
                 <TabsContent value="data">
                   <div className="space-y-3">
-                    <Textarea
-                      value={query}
-                      onChange={(e) => setQuery(e.target.value)}
-                      placeholder="SELECT category, SUM(amount) FROM ..."
-                      className="min-h-[120px] font-mono text-sm"
-                    />
-                    <Button
-                      onClick={runQuery}
-                      disabled={queryLoading || !query.trim()}
-                      size="sm"
-                    >
-                      {queryLoading ? (
-                        <Loader2 className="h-4 w-4 animate-spin" />
-                      ) : (
-                        <Play className="h-4 w-4" />
-                      )}
-                      Run Query
-                    </Button>
+                    <div className="flex items-center rounded-md bg-muted p-0.5">
+                      <button
+                        type="button"
+                        onClick={() => setDataMode("manual")}
+                        className={cn(
+                          "inline-flex items-center gap-1.5 rounded px-3 py-1 text-xs font-medium transition-colors",
+                          dataMode === "manual"
+                            ? "bg-background text-foreground shadow-sm"
+                            : "text-muted-foreground hover:text-foreground"
+                        )}
+                      >
+                        <Code className="h-3.5 w-3.5" />
+                        Manual SQL
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setDataMode("ai")}
+                        className={cn(
+                          "inline-flex items-center gap-1.5 rounded px-3 py-1 text-xs font-medium transition-colors",
+                          dataMode === "ai"
+                            ? "bg-background text-foreground shadow-sm"
+                            : "text-muted-foreground hover:text-foreground"
+                        )}
+                      >
+                        <Sparkles className="h-3.5 w-3.5" />
+                        AI Mode
+                      </button>
+                    </div>
+
+                    {dataMode === "ai" ? (
+                      <div className="space-y-3">
+                        <Textarea
+                          value={aiPrompt}
+                          onChange={(e) => setAiPrompt(e.target.value)}
+                          placeholder="Describe the data you want, e.g. 'Show monthly revenue by product category for the last year'"
+                          className="min-h-[100px] text-sm"
+                        />
+                        <Button
+                          onClick={generateSql}
+                          disabled={aiLoading || !aiPrompt.trim()}
+                          size="sm"
+                        >
+                          {aiLoading ? (
+                            <Loader2 className="h-4 w-4 animate-spin" />
+                          ) : (
+                            <Sparkles className="h-4 w-4" />
+                          )}
+                          Generate SQL
+                        </Button>
+                        {aiError && (
+                          <p className="text-sm text-destructive">{aiError}</p>
+                        )}
+                        {aiReasoning && (
+                          <div className="rounded-md bg-muted/50 p-2 text-xs text-muted-foreground">
+                            {aiReasoning}
+                          </div>
+                        )}
+                        {query && (
+                          <div className="space-y-2">
+                            <label className="text-xs font-medium text-muted-foreground">Generated SQL</label>
+                            <pre className="max-h-32 overflow-auto rounded-md border bg-muted/30 p-2 font-mono text-xs">
+                              {query}
+                            </pre>
+                            <div className="flex gap-2">
+                              <Button
+                                size="sm"
+                                variant="outline"
+                                onClick={() => setDataMode("manual")}
+                              >
+                                <Code className="mr-1 h-3.5 w-3.5" />
+                                Edit SQL
+                              </Button>
+                              <Button
+                                size="sm"
+                                onClick={runQuery}
+                                disabled={queryLoading}
+                              >
+                                {queryLoading ? (
+                                  <Loader2 className="h-4 w-4 animate-spin" />
+                                ) : (
+                                  <Play className="h-4 w-4" />
+                                )}
+                                Run Query
+                              </Button>
+                            </div>
+                          </div>
+                        )}
+                      </div>
+                    ) : (
+                      <>
+                        <Textarea
+                          value={query}
+                          onChange={(e) => setQuery(e.target.value)}
+                          placeholder="SELECT category, SUM(amount) FROM ..."
+                          className="min-h-[120px] font-mono text-sm"
+                        />
+                        <Button
+                          onClick={runQuery}
+                          disabled={queryLoading || !query.trim()}
+                          size="sm"
+                        >
+                          {queryLoading ? (
+                            <Loader2 className="h-4 w-4 animate-spin" />
+                          ) : (
+                            <Play className="h-4 w-4" />
+                          )}
+                          Run Query
+                        </Button>
+                      </>
+                    )}
+
                     {queryError && (
                       <p className="text-sm text-destructive">{queryError}</p>
                     )}
@@ -279,12 +415,7 @@ export default function ChartEditor({
                           <thead>
                             <tr className="border-b bg-muted/50">
                               {queryColumns.map((col) => (
-                                <th
-                                  key={col}
-                                  className="px-2 py-1.5 text-left font-medium"
-                                >
-                                  {col}
-                                </th>
+                                <th key={col} className="px-2 py-1.5 text-left font-medium">{col}</th>
                               ))}
                             </tr>
                           </thead>
@@ -292,9 +423,7 @@ export default function ChartEditor({
                             {queryResults.slice(0, 50).map((row, idx) => (
                               <tr key={idx} className="border-b last:border-0">
                                 {queryColumns.map((col) => (
-                                  <td key={col} className="px-2 py-1">
-                                    {String(row[col] ?? "")}
-                                  </td>
+                                  <td key={col} className="px-2 py-1">{String(row[col] ?? "")}</td>
                                 ))}
                               </tr>
                             ))}
@@ -303,15 +432,11 @@ export default function ChartEditor({
                       </div>
                     )}
                     {queryResults && queryResults.length === 0 && (
-                      <p className="text-sm text-muted-foreground">
-                        Query returned no results.
-                      </p>
+                      <p className="text-sm text-muted-foreground">Query returned no results.</p>
                     )}
 
                     <div className="space-y-2 border-t pt-3">
-                      <label className="text-sm font-medium">
-                        Chart Caption
-                      </label>
+                      <label className="text-sm font-medium">Chart Caption</label>
                       <div className="flex gap-2">
                         <Input
                           value={caption}
@@ -347,6 +472,45 @@ export default function ChartEditor({
                     style={styleOverrides}
                     onChange={setStyleOverrides}
                   />
+                </TabsContent>
+
+                <TabsContent value="size">
+                  <div className="space-y-4">
+                    <div className="space-y-2">
+                      <label className="text-sm font-medium">Width (columns)</label>
+                      <div className="flex items-center gap-3">
+                        <input
+                          type="range"
+                          min={2}
+                          max={12}
+                          value={widgetW}
+                          onChange={(e) => setWidgetW(Number(e.target.value))}
+                          className="flex-1"
+                        />
+                        <span className="w-12 text-center text-sm font-medium">{widgetW} / 12</span>
+                      </div>
+                      <p className="text-xs text-muted-foreground">
+                        Dashboard grid has 12 columns. Current: {Math.round((widgetW / 12) * 100)}% width.
+                      </p>
+                    </div>
+                    <div className="space-y-2">
+                      <label className="text-sm font-medium">Height (rows)</label>
+                      <div className="flex items-center gap-3">
+                        <input
+                          type="range"
+                          min={2}
+                          max={12}
+                          value={widgetH}
+                          onChange={(e) => setWidgetH(Number(e.target.value))}
+                          className="flex-1"
+                        />
+                        <span className="w-12 text-center text-sm font-medium">{widgetH} rows</span>
+                      </div>
+                      <p className="text-xs text-muted-foreground">
+                        Each row is 80px. Current height: ~{widgetH * 80}px.
+                      </p>
+                    </div>
+                  </div>
                 </TabsContent>
 
                 <TabsContent value="axes">

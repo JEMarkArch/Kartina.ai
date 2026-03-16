@@ -3,8 +3,7 @@
 import { useEffect, useState, useMemo } from "react";
 import { createClient } from "@/lib/supabase/client";
 import { Input } from "@/components/ui/input";
-import { Button } from "@/components/ui/button";
-import { Settings2, X } from "lucide-react";
+import { X } from "lucide-react";
 import type { Widget } from "./useCanvasStore";
 import { useCanvasStore } from "./useCanvasStore";
 
@@ -34,8 +33,6 @@ function extractTableFromQuery(sql: string): string | null {
 
 export default function FilterWidget({ widget, onChange }: FilterWidgetProps) {
   const config: FilterConfig = (widget.chart_config as unknown as FilterConfig) ?? { type: "dropdown" };
-  const mode = useCanvasStore((s) => s.mode);
-  const updateWidget = useCanvasStore((s) => s.updateWidget);
   const widgets = useCanvasStore((s) => s.widgets);
 
   const [distinctValues, setDistinctValues] = useState<string[]>([]);
@@ -45,13 +42,6 @@ export default function FilterWidget({ widget, onChange }: FilterWidgetProps) {
   const [numMin, setNumMin] = useState<string>("");
   const [numMax, setNumMax] = useState<string>("");
   const [searchText, setSearchText] = useState("");
-  const [showConfig, setShowConfig] = useState(false);
-  const [configColumn, setConfigColumn] = useState(config.column ?? "");
-  const [configTable, setConfigTable] = useState(config.table ?? "");
-  const [configType, setConfigType] = useState<FilterConfig["type"]>(config.type ?? "dropdown");
-  const [configScope, setConfigScope] = useState<string>(
-    Array.isArray(config.scope) ? config.scope.join(",") : config.scope ?? "all"
-  );
 
   const tableName = useMemo(() => {
     if (config.table) return config.table;
@@ -66,18 +56,19 @@ export default function FilterWidget({ widget, onChange }: FilterWidgetProps) {
 
   useEffect(() => {
     if (config.type !== "dropdown" || !config.column || !tableName) return;
+    let cancelled = false;
     const supabase = createClient();
-    supabase
-      .rpc("execute_query", {
+    (supabase.rpc as any)("execute_query", {
         query_text: `SELECT DISTINCT "${config.column}" FROM "${tableName}" ORDER BY 1 LIMIT 500`,
       })
-      .then(({ data }) => {
-        if (data && Array.isArray(data)) {
+      .then(({ data }: { data: unknown }) => {
+        if (!cancelled && data && Array.isArray(data)) {
           setDistinctValues(
             data.map((r: Record<string, unknown>) => String(Object.values(r)[0] ?? ""))
           );
         }
       });
+    return () => { cancelled = true; };
   }, [config.column, config.type, tableName]);
 
   function emitChange(value: unknown) {
@@ -95,93 +86,15 @@ export default function FilterWidget({ widget, onChange }: FilterWidgetProps) {
     });
   }
 
-  function saveConfig() {
-    updateWidget(widget.id, {
-      chart_config: {
-        type: configType,
-        column: configColumn,
-        table: configTable || undefined,
-        scope: configScope === "all" ? "all" : configScope.split(",").map((s) => s.trim()),
-      },
-    });
-    setShowConfig(false);
-  }
-
   return (
     <div className="space-y-2">
-      <div className="flex items-center justify-between">
-        <label className="text-xs font-medium text-muted-foreground">
-          {config.column || "Filter (unconfigured)"}
-        </label>
-        {mode === "builder" && (
-          <button
-            type="button"
-            onClick={() => setShowConfig(!showConfig)}
-            className="rounded p-1 text-muted-foreground hover:bg-accent hover:text-foreground"
-          >
-            <Settings2 className="h-3.5 w-3.5" />
-          </button>
-        )}
-      </div>
+      <label className="text-xs font-medium text-muted-foreground">
+        {config.column || "Filter (unconfigured)"}
+      </label>
 
-      {showConfig && mode === "builder" && (
-        <div className="space-y-2 rounded-md border border-border p-2">
-          <div>
-            <label className="text-[11px] text-muted-foreground">Filter Type</label>
-            <select
-              value={configType}
-              onChange={(e) => setConfigType(e.target.value as FilterConfig["type"])}
-              className="h-7 w-full rounded border border-input bg-background px-2 text-xs"
-            >
-              <option value="dropdown">Dropdown</option>
-              <option value="date_range">Date Range</option>
-              <option value="numeric_range">Numeric Range</option>
-              <option value="text_search">Text Search</option>
-            </select>
-          </div>
-          <div>
-            <label className="text-[11px] text-muted-foreground">Column</label>
-            <Input
-              value={configColumn}
-              onChange={(e) => setConfigColumn(e.target.value)}
-              placeholder="column_name"
-              className="h-7 text-xs"
-            />
-          </div>
-          <div>
-            <label className="text-[11px] text-muted-foreground">
-              Table {tableName && !configTable ? `(auto: ${tableName})` : ""}
-            </label>
-            <Input
-              value={configTable}
-              onChange={(e) => setConfigTable(e.target.value)}
-              placeholder={tableName ?? "table_name"}
-              className="h-7 text-xs"
-            />
-          </div>
-          <div>
-            <label className="text-[11px] text-muted-foreground">Scope (widget IDs or &quot;all&quot;)</label>
-            <Input
-              value={configScope}
-              onChange={(e) => setConfigScope(e.target.value)}
-              placeholder="all or widget_id1,widget_id2"
-              className="h-7 text-xs"
-            />
-          </div>
-          <div className="flex gap-2">
-            <Button size="sm" variant="ghost" onClick={() => setShowConfig(false)} className="h-7 text-xs">
-              Cancel
-            </Button>
-            <Button size="sm" onClick={saveConfig} className="h-7 text-xs">
-              Apply
-            </Button>
-          </div>
-        </div>
-      )}
-
-      {!config.column && !showConfig && (
+      {!config.column && (
         <p className="text-[11px] text-muted-foreground">
-          Click the gear icon to configure this filter.
+          Click the edit icon to configure this filter.
         </p>
       )}
 

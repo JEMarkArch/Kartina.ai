@@ -5,6 +5,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Select } from "@/components/ui/select";
 import { Loader2, Send } from "lucide-react";
+import type { ClientRole } from "@/lib/permissions";
 
 interface InviteFlowProps {
   workspaceId: string;
@@ -13,7 +14,7 @@ interface InviteFlowProps {
 
 export default function InviteFlow({ workspaceId, onInvite }: InviteFlowProps) {
   const [email, setEmail] = useState("");
-  const [role, setRole] = useState<"editor" | "viewer">("editor");
+  const [role, setRole] = useState<ClientRole>("editor");
   const [sending, setSending] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [success, setSuccess] = useState(false);
@@ -67,10 +68,12 @@ export default function InviteFlow({ workspaceId, onInvite }: InviteFlowProps) {
 
         <Select
           value={role}
-          onChange={(e) => setRole(e.target.value as "editor" | "viewer")}
+          onChange={(e) => setRole(e.target.value as ClientRole)}
           className="w-28"
         >
+          <option value="admin">Admin</option>
           <option value="editor">Editor</option>
+          <option value="reviewer">Reviewer</option>
           <option value="viewer">Viewer</option>
         </Select>
 

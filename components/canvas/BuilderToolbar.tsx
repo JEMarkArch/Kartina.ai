@@ -40,8 +40,7 @@ export default function BuilderToolbar({
   async function handleTitleBlur() {
     if (title === dashboard.title) return;
     const supabase = createClient();
-    await supabase
-      .from("dashboards")
+    await (supabase.from("dashboards") as any)
       .update({ title })
       .eq("id", dashboard.id);
   }

@@ -1,4 +1,8 @@
 import { createClient } from "@/lib/supabase/server";
+import { createAdminClient } from "@/lib/supabase/admin";
+import { canAccess, type ClientRole } from "@/lib/permissions";
+import { resolveClientId } from "@/lib/client-context";
+import { redirect } from "next/navigation";
 import { notFound } from "next/navigation";
 import LinkingWorkspace from "@/components/linker/LinkingWorkspace";
 
@@ -24,22 +28,45 @@ export default async function LinkPage({
   const { id } = await params;
   const supabase = await createClient();
 
-  const { data: currentDataset } = await supabase
+  const {
+    data: { user },
+  } = await supabase.auth.getUser();
+  if (!user) redirect("/login");
+
+  const clientId = await resolveClientId(user.id);
+  if (!clientId) redirect("/login");
+
+  const admin = createAdminClient();
+  const { data: membership } = await admin
+    .from("workspace_members")
+    .select("role")
+    .eq("workspace_id", clientId)
+    .eq("user_id", user.id)
+    .single();
+
+  const role = (membership?.role ?? "viewer") as ClientRole;
+  if (!canAccess(role, "datasets.write")) redirect("/chat");
+
+  type DatasetWithSources = { id: string; name: string; data_sources: SourceShape[] };
+
+  const { data: currentDataset } = await admin
     .from("datasets")
     .select(
       "id, name, data_sources(id, file_name, table_name, schema_meta, row_count)"
     )
     .eq("id", id)
-    .single();
+    .eq("workspace_id", clientId)
+    .single() as unknown as { data: DatasetWithSources | null };
 
   if (!currentDataset) notFound();
 
-  const { data: allDatasets } = await supabase
+  const { data: allDatasets } = await admin
     .from("datasets")
     .select(
       "id, name, data_sources(id, file_name, table_name, schema_meta, row_count)"
     )
-    .order("created_at", { ascending: false });
+    .eq("workspace_id", clientId)
+    .order("created_at", { ascending: false }) as unknown as { data: DatasetWithSources[] | null };
 
   const datasets: DatasetShape[] = (allDatasets ?? []).map((d) => ({
     id: d.id,
@@ -48,11 +75,11 @@ export default async function LinkPage({
   }));
 
   const allSourceIds = (currentDataset.data_sources ?? []).map(
-    (s: { id: string }) => s.id
+    (s) => s.id
   );
 
   const { data: existingLinks } = allSourceIds.length
-    ? await supabase
+    ? await admin
         .from("column_links")
         .select("*")
         .or(

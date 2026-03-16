@@ -1,7 +1,9 @@
 import { NextResponse } from "next/server";
-import { createClient } from "@/lib/supabase/server";
+import { getClientContext, handleClientError } from "@/lib/client-context";
+import { requireRole } from "@/lib/permissions";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { executeAdminQuery } from "@/lib/sql/admin-query";
+import { isSafeIdentifier } from "@/lib/utils";
 import Anthropic from "@anthropic-ai/sdk";
 
 interface DiscoverRequest {
@@ -15,12 +17,12 @@ export async function POST(
   request: Request,
   { params }: { params: Promise<{ id: string }> }
 ) {
-  const supabase = await createClient();
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
-  if (!user) {
-    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  let ctx;
+  try {
+    ctx = await getClientContext();
+    requireRole(ctx.role, "datasets.write");
+  } catch (err) {
+    return handleClientError(err);
   }
 
   const { id } = await params;
@@ -29,10 +31,25 @@ export async function POST(
     const body: DiscoverRequest = await request.json();
     const { dataSourceId, columnName, delimiter, levelPosition } = body;
 
+    if (!isSafeIdentifier(columnName)) {
+      return NextResponse.json(
+        { error: "Invalid column name" },
+        { status: 400 }
+      );
+    }
+
+    if (typeof levelPosition !== "number" || levelPosition < 0 || levelPosition > 20) {
+      return NextResponse.json(
+        { error: "Invalid level position" },
+        { status: 400 }
+      );
+    }
+
     const admin = createAdminClient();
+
     const { data: source } = await admin
       .from("data_sources")
-      .select("table_name")
+      .select("table_name, dataset_id")
       .eq("id", dataSourceId)
       .single();
 
@@ -41,6 +58,17 @@ export async function POST(
         { error: "Data source table not found" },
         { status: 404 }
       );
+    }
+
+    const { data: dataset } = await admin
+      .from("datasets")
+      .select("id")
+      .eq("id", source.dataset_id!)
+      .eq("workspace_id", ctx.clientId)
+      .single();
+
+    if (!dataset) {
+      return NextResponse.json({ error: "Forbidden" }, { status: 403 });
     }
 
     const escapedDelimiter = delimiter.replace(/'/g, "''");

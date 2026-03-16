@@ -934,7 +934,7 @@ export default function LinkingWorkspace({
         </div>
 
         {hoveredJoinType && (
-          <div className="flex items-start gap-1.5 rounded-lg border bg-blue-50 px-3 py-2 text-xs text-blue-800 dark:bg-blue-950/30 dark:text-blue-300">
+          <div className="flex items-start gap-1.5 rounded-lg border bg-blue-100 px-3 py-2 text-xs text-blue-900 dark:bg-blue-950/30 dark:text-blue-300">
             <Info className="mt-0.5 h-3 w-3 shrink-0" />
             <span>{JOIN_INFO[hoveredJoinType].desc}</span>
           </div>

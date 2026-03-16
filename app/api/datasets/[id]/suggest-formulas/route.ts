@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
-import { createClient } from "@/lib/supabase/server";
+import { getClientContext, handleClientError } from "@/lib/client-context";
+import { requireRole } from "@/lib/permissions";
 import { createAdminClient } from "@/lib/supabase/admin";
 import Anthropic from "@anthropic-ai/sdk";
 
@@ -7,12 +8,12 @@ export async function POST(
   request: Request,
   { params }: { params: Promise<{ id: string }> }
 ) {
-  const supabase = await createClient();
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
-  if (!user) {
-    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  let ctx;
+  try {
+    ctx = await getClientContext();
+    requireRole(ctx.role, "datasets.write");
+  } catch (err) {
+    return handleClientError(err);
   }
 
   const { id } = await params;
@@ -24,7 +25,7 @@ export async function POST(
       .from("datasets")
       .select("id, name")
       .eq("id", id)
-      .eq("owner_id", user.id)
+      .eq("workspace_id", ctx.clientId)
       .single();
 
     if (!dataset) {

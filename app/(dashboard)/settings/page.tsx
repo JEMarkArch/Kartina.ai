@@ -8,9 +8,20 @@ import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
 import { Badge } from "@/components/ui/badge";
 import { useTheme } from "@/components/shared/ThemeProvider";
-import { Sun, Moon, Monitor, Eye, EyeOff, Trash2, Save } from "lucide-react";
+import { useClient } from "@/components/providers/ClientProvider";
+import MemberManager from "@/components/collab/MemberManager";
+import { Sun, Moon, Monitor, Eye, EyeOff, Trash2, Save, Loader2, Pencil } from "lucide-react";
 
 type ProviderStatus = Record<string, boolean>;
+
+interface MemberRow {
+  id: string;
+  user_id: string;
+  email: string;
+  name?: string;
+  role: "admin" | "editor" | "reviewer" | "viewer";
+  avatar_url?: string;
+}
 
 function ThemeOption({
   value,
@@ -163,10 +174,22 @@ function ToggleRow({
 
 export default function SettingsPage() {
   const { theme, setTheme } = useTheme();
+  const { currentClient, role, can } = useClient();
   const [providerStatus, setProviderStatus] = useState<ProviderStatus>({});
   const [emailNotifications, setEmailNotifications] = useState(true);
   const [inAppNotifications, setInAppNotifications] = useState(true);
   const [loading, setLoading] = useState(true);
+
+  // Members state
+  const [members, setMembers] = useState<MemberRow[]>([]);
+  const [membersLoading, setMembersLoading] = useState(false);
+
+  // Client rename state
+  const [editingName, setEditingName] = useState(false);
+  const [clientName, setClientName] = useState(currentClient?.name ?? "");
+  const [renameSaving, setRenameSaving] = useState(false);
+
+  const isAdmin = can("client.members");
 
   const fetchKeyStatus = useCallback(async () => {
     try {
@@ -180,9 +203,30 @@ export default function SettingsPage() {
     }
   }, []);
 
+  const fetchMembers = useCallback(async () => {
+    if (!currentClient || !isAdmin) return;
+    setMembersLoading(true);
+    try {
+      const res = await fetch(
+        `/api/workspaces?action=members&workspaceId=${currentClient.id}`
+      );
+      if (res.ok) {
+        const data = await res.json();
+        setMembers(data.members ?? []);
+      }
+    } finally {
+      setMembersLoading(false);
+    }
+  }, [currentClient, isAdmin]);
+
   useEffect(() => {
     fetchKeyStatus();
-  }, [fetchKeyStatus]);
+    fetchMembers();
+  }, [fetchKeyStatus, fetchMembers]);
+
+  useEffect(() => {
+    setClientName(currentClient?.name ?? "");
+  }, [currentClient]);
 
   async function saveKey(provider: string, key: string) {
     const res = await fetch("/api/settings/keys", {
@@ -204,6 +248,28 @@ export default function SettingsPage() {
     await fetchKeyStatus();
   }
 
+  async function handleRename() {
+    if (!clientName.trim() || !currentClient) return;
+    setRenameSaving(true);
+    try {
+      const res = await fetch("/api/workspaces", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "rename",
+          workspaceId: currentClient.id,
+          name: clientName.trim(),
+        }),
+      });
+      if (res.ok) {
+        setEditingName(false);
+        window.location.reload();
+      }
+    } finally {
+      setRenameSaving(false);
+    }
+  }
+
   return (
     <div className="mx-auto max-w-2xl px-4 py-8">
       <h1 className="mb-6 text-2xl font-bold">Settings</h1>
@@ -213,6 +279,8 @@ export default function SettingsPage() {
           <TabsTrigger value="general">General</TabsTrigger>
           <TabsTrigger value="api-keys">API Keys</TabsTrigger>
           <TabsTrigger value="notifications">Notifications</TabsTrigger>
+          {isAdmin && <TabsTrigger value="members">Members</TabsTrigger>}
+          {isAdmin && <TabsTrigger value="client">Client</TabsTrigger>}
         </TabsList>
 
         <TabsContent value="general">
@@ -305,6 +373,95 @@ export default function SettingsPage() {
             </CardContent>
           </Card>
         </TabsContent>
+
+        {isAdmin && (
+          <TabsContent value="members">
+            <Card>
+              <CardHeader>
+                <CardTitle>Members</CardTitle>
+                <CardDescription>
+                  Manage who has access to this client and their roles.
+                </CardDescription>
+              </CardHeader>
+              <CardContent>
+                {membersLoading ? (
+                  <div className="flex items-center gap-2 text-sm text-muted-foreground">
+                    <Loader2 className="h-4 w-4 animate-spin" />
+                    Loading members…
+                  </div>
+                ) : currentClient ? (
+                  <MemberManager
+                    workspaceId={currentClient.id}
+                    members={members}
+                    currentUserRole={role}
+                  />
+                ) : null}
+              </CardContent>
+            </Card>
+          </TabsContent>
+        )}
+
+        {isAdmin && (
+          <TabsContent value="client">
+            <Card>
+              <CardHeader>
+                <CardTitle>Client Settings</CardTitle>
+                <CardDescription>
+                  Manage the current client workspace.
+                </CardDescription>
+              </CardHeader>
+              <CardContent className="space-y-4">
+                <div>
+                  <Label className="mb-2 block text-sm font-medium">Client Name</Label>
+                  {editingName ? (
+                    <div className="flex gap-2">
+                      <Input
+                        value={clientName}
+                        onChange={(e) => setClientName(e.target.value)}
+                        className="max-w-xs"
+                        onKeyDown={(e) => e.key === "Enter" && handleRename()}
+                        autoFocus
+                      />
+                      <Button
+                        onClick={handleRename}
+                        disabled={renameSaving || !clientName.trim()}
+                        size="sm"
+                      >
+                        {renameSaving ? (
+                          <Loader2 className="h-4 w-4 animate-spin" />
+                        ) : (
+                          "Save"
+                        )}
+                      </Button>
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        onClick={() => {
+                          setEditingName(false);
+                          setClientName(currentClient?.name ?? "");
+                        }}
+                      >
+                        Cancel
+                      </Button>
+                    </div>
+                  ) : (
+                    <div className="flex items-center gap-2">
+                      <span className="text-sm">{currentClient?.name}</span>
+                      <Button
+                        variant="ghost"
+                        size="icon"
+                        className="h-7 w-7"
+                        onClick={() => setEditingName(true)}
+                      >
+                        <Pencil className="h-3.5 w-3.5" />
+                      </Button>
+                    </div>
+                  )}
+                </div>
+              </CardContent>
+            </Card>
+          </TabsContent>
+        )}
       </Tabs>
     </div>
   );

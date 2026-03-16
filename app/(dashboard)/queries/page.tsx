@@ -1,4 +1,8 @@
 import { createClient } from "@/lib/supabase/server";
+import { createAdminClient } from "@/lib/supabase/admin";
+import { canAccess, type ClientRole } from "@/lib/permissions";
+import { resolveClientId } from "@/lib/client-context";
+import { redirect } from "next/navigation";
 import Link from "next/link";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -21,9 +25,31 @@ export default async function QueriesPage({
   const resolvedParams = await searchParams;
   const supabase = await createClient();
 
-  let query = supabase
+  const {
+    data: { user },
+  } = await supabase.auth.getUser();
+  if (!user) redirect("/login");
+
+  const clientId = await resolveClientId(user.id);
+  if (!clientId) redirect("/login");
+
+  const admin = createAdminClient();
+  const { data: membership } = await admin
+    .from("workspace_members")
+    .select("role")
+    .eq("workspace_id", clientId)
+    .eq("user_id", user.id)
+    .single();
+
+  const role = (membership?.role ?? "viewer") as ClientRole;
+  if (!canAccess(role, "queries.read")) redirect("/chat");
+
+  const canWrite = canAccess(role, "queries.write");
+
+  let query = admin
     .from("saved_queries")
     .select("*, datasets(name)")
+    .eq("workspace_id", clientId)
     .order("updated_at", { ascending: false });
 
   if (resolvedParams.search) {
@@ -41,9 +67,10 @@ export default async function QueriesPage({
   }
 
   const { data: queries } = await query;
-  const { data: datasets } = await supabase
+  const { data: datasets } = await admin
     .from("datasets")
     .select("id, name")
+    .eq("workspace_id", clientId)
     .order("name");
 
   const allTags = Array.from(
@@ -58,12 +85,14 @@ export default async function QueriesPage({
           title="No saved queries"
           description="Save frequently used queries for quick access"
           action={
-            <Link href="/chat">
-              <Button>
-                <Plus className="h-4 w-4" />
-                New Query
-              </Button>
-            </Link>
+            canWrite ? (
+              <Link href="/chat">
+                <Button>
+                  <Plus className="h-4 w-4" />
+                  New Query
+                </Button>
+              </Link>
+            ) : undefined
           }
         />
       </div>
@@ -74,12 +103,14 @@ export default async function QueriesPage({
     <div className="container mx-auto space-y-6 py-8">
       <div className="flex items-center justify-between">
         <h1 className="text-2xl font-bold">Saved Queries</h1>
-        <Link href="/chat">
-          <Button>
-            <Plus className="h-4 w-4" />
-            New Query
-          </Button>
-        </Link>
+        {canWrite && (
+          <Link href="/chat">
+            <Button>
+              <Plus className="h-4 w-4" />
+              New Query
+            </Button>
+          </Link>
+        )}
       </div>
 
       <div className="flex flex-wrap items-center gap-3">

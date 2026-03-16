@@ -6,20 +6,18 @@ import { Responsive, WidthProvider } from "react-grid-layout";
 import "react-grid-layout/css/styles.css";
 
 import { createClient } from "@/lib/supabase/client";
+import type { Json } from "@/lib/supabase/database.types";
 import { useCanvasStore, type Widget, type LayoutItem } from "./useCanvasStore";
 import BuilderToolbar from "./BuilderToolbar";
 import CanvasToolbar from "./CanvasToolbar";
 import WidgetRenderer from "./WidgetRenderer";
 import WidgetControls from "./WidgetControls";
+import TitleEditDialog from "./TitleEditDialog";
+import TextEditDialog from "./TextEditDialog";
+import FilterEditDialog from "./FilterEditDialog";
+import ImageEditDialog from "./ImageEditDialog";
 import { Plus, Loader2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
-import {
-  Dialog,
-  DialogContent,
-  DialogHeader,
-  DialogTitle,
-} from "@/components/ui/dialog";
 import { toast } from "sonner";
 
 const ChartEditor = dynamic(
@@ -52,6 +50,7 @@ interface WidgetConfig {
   source_query?: string;
   text_content?: string;
   style_overrides?: Record<string, unknown>;
+  size?: { w: number; h: number };
 }
 
 const GRID_COLS = { lg: 12, md: 12, sm: 12, xs: 12, xxs: 12 };
@@ -101,13 +100,21 @@ export default function DashboardCanvas({
 
   const [editingWidget, setEditingWidget] = useState<Widget | null>(null);
   const [editorOpen, setEditorOpen] = useState(false);
+  const [titleEditWidget, setTitleEditWidget] = useState<Widget | null>(null);
+  const [textEditWidget, setTextEditWidget] = useState<Widget | null>(null);
+  const [filterEditWidget, setFilterEditWidget] = useState<Widget | null>(null);
   const [imageEditWidget, setImageEditWidget] = useState<Widget | null>(null);
   const initialWidgetIdsRef = useRef<string[]>([]);
   const dashIdRef = useRef(dashboard.id);
 
+  // Revision counter bumped by addWidget so we can re-derive gridLayouts
+  const [layoutRev, setLayoutRev] = useState(0);
+
   const gridLayouts = useMemo(() => {
+    void layoutRev; // depend on rev to pick up addWidget changes
     return { lg: layout, md: layout, sm: layout, xs: layout, xxs: layout };
-  }, [layout]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [layoutRev]);
 
   useEffect(() => {
     dashIdRef.current = dashboard.id;
@@ -137,17 +144,27 @@ export default function DashboardCanvas({
     initialWidgetIdsRef.current = initialWidgets.map((w) => w.id);
     setWidgets(initialWidgets);
     setLayout(initialLayout);
+    setLayoutRev((r) => r + 1);
     if (!isOwner) setMode("viewer");
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [dashboard.id]);
 
-  // Sync layout from grid — does NOT mark dirty
-  const handleLayoutChange = useCallback(
-    (_current: LayoutItem[], allLayouts: Record<string, LayoutItem[]>) => {
-      const lg = allLayouts?.lg ?? _current;
-      if (!Array.isArray(lg) || lg.length === 0) return;
+  // Bump layoutRev when widgets array length changes (addWidget/removeWidget)
+  const prevWidgetCount = useRef(widgets.length);
+  useEffect(() => {
+    if (widgets.length !== prevWidgetCount.current) {
+      prevWidgetCount.current = widgets.length;
+      setLayoutRev((r) => r + 1);
+    }
+  }, [widgets.length]);
+
+  // Sync layout from grid — does NOT mark dirty.
+  // Only called during drag/resize interactions, NOT on every onLayoutChange.
+  const syncGridToStore = useCallback(
+    (gridLayout: LayoutItem[]) => {
+      if (!Array.isArray(gridLayout) || gridLayout.length === 0) return;
       syncLayoutFromGrid(
-        lg.map((item) => ({
+        gridLayout.map((item) => ({
           i: item.i,
           x: item.x,
           y: item.y,
@@ -161,31 +178,44 @@ export default function DashboardCanvas({
     [syncLayoutFromGrid]
   );
 
-  // User finished dragging — commit as dirty + push undo
-  const handleDragStop = useCallback(
-    (_layout: LayoutItem[], _oldItem: LayoutItem, _newItem: LayoutItem) => {
-      pushToUndoStack();
-      commitLayoutChange();
+  // Sync grid's compacted layout back to the store so save picks up
+  // correct positions. Since gridLayouts depends on layoutRev (not layout),
+  // this won't cause the grid to re-render from the prop.
+  const handleLayoutChange = useCallback(
+    (_current: LayoutItem[], allLayouts: Record<string, LayoutItem[]>) => {
+      const lg = allLayouts?.lg ?? _current;
+      if (!Array.isArray(lg) || lg.length === 0) return;
+      syncGridToStore(lg);
     },
-    [pushToUndoStack, commitLayoutChange]
+    [syncGridToStore]
   );
 
-  // User finished resizing — commit as dirty + push undo
-  const handleResizeStop = useCallback(
-    (_layout: LayoutItem[], _oldItem: LayoutItem, _newItem: LayoutItem) => {
+  // User finished dragging — sync final layout + commit as dirty + push undo
+  const handleDragStop = useCallback(
+    (currentLayout: LayoutItem[], _oldItem: LayoutItem, _newItem: LayoutItem) => {
       pushToUndoStack();
+      syncGridToStore(currentLayout);
       commitLayoutChange();
     },
-    [pushToUndoStack, commitLayoutChange]
+    [pushToUndoStack, syncGridToStore, commitLayoutChange]
+  );
+
+  // User finished resizing — sync final layout + commit as dirty + push undo
+  const handleResizeStop = useCallback(
+    (currentLayout: LayoutItem[], _oldItem: LayoutItem, _newItem: LayoutItem) => {
+      pushToUndoStack();
+      syncGridToStore(currentLayout);
+      commitLayoutChange();
+    },
+    [pushToUndoStack, syncGridToStore, commitLayoutChange]
   );
 
   async function handleSave() {
     const supabase = createClient();
     const layoutMap = Object.fromEntries(layout.map((l) => [l.i, l]));
 
-    const { error: dashErr } = await supabase
-      .from("dashboards")
-      .update({ layout: layout })
+    const { error: dashErr } = await (supabase.from("dashboards") as any)
+      .update({ layout: layout as unknown as Json })
       .eq("id", dashIdRef.current);
 
     if (dashErr) {
@@ -203,14 +233,15 @@ export default function DashboardCanvas({
             dashboard_id: dashIdRef.current,
             owner_id: dashboard.owner_id,
             widget_type: widget.widget_type,
-            chart_config: widget.chart_config,
+            chart_config: widget.chart_config as unknown as Json,
             text_content: widget.text_content,
             source_query: widget.source_query,
-            position: pos
+            position: (pos
               ? { x: pos.x, y: pos.y, w: pos.w, h: pos.h }
-              : widget.position,
+              : widget.position) as unknown as Json,
             filter_scope: widget.filter_scope,
-          });
+            style_overrides: (widget.style_overrides ?? null) as unknown as Json,
+          } as any);
       })
     );
 
@@ -243,18 +274,25 @@ export default function DashboardCanvas({
   }
 
   function handleEditWidget(widget: Widget) {
-    if (widget.widget_type === "text" || widget.widget_type === "title") {
-      return;
+    switch (widget.widget_type) {
+      case "title":
+        setTitleEditWidget(widget);
+        break;
+      case "text":
+        setTextEditWidget(widget);
+        break;
+      case "filter":
+        setFilterEditWidget(widget);
+        break;
+      case "image":
+        setImageEditWidget(widget);
+        break;
+      case "chart":
+      default:
+        setEditingWidget(widget);
+        setEditorOpen(true);
+        break;
     }
-    if (widget.widget_type === "image") {
-      setImageEditWidget(widget);
-      return;
-    }
-    if (widget.widget_type === "filter") {
-      return;
-    }
-    setEditingWidget(widget);
-    setEditorOpen(true);
   }
 
   function handleUpdateWidgetContent(
@@ -271,6 +309,7 @@ export default function DashboardCanvas({
   }
 
   function handleEditorSave(config: WidgetConfig) {
+    const { updateLayout } = useCanvasStore.getState();
     if (editingWidget) {
       pushToUndoStack();
       updateWidget(editingWidget.id, {
@@ -280,7 +319,17 @@ export default function DashboardCanvas({
         text_content: config.text_content ?? null,
         style_overrides: config.style_overrides,
       });
+      if (config.size) {
+        const currentLayout = useCanvasStore.getState().layout;
+        updateLayout(
+          currentLayout.map((l) =>
+            l.i === editingWidget.id ? { ...l, w: config.size!.w, h: config.size!.h } : l
+          )
+        );
+      }
     } else {
+      const w = config.size?.w ?? 6;
+      const h = config.size?.h ?? 4;
       const newWidget: Widget = {
         id: crypto.randomUUID(),
         dashboard_id: dashIdRef.current,
@@ -289,7 +338,7 @@ export default function DashboardCanvas({
         chart_config: config.chart_config ?? {},
         text_content: config.text_content ?? null,
         source_query: config.source_query ?? null,
-        position: { x: 0, y: Infinity, w: 6, h: 4 },
+        position: { x: 0, y: Infinity, w, h },
         filter_scope: null,
         style_overrides: config.style_overrides,
       };
@@ -379,14 +428,7 @@ export default function DashboardCanvas({
         )}
       </div>
 
-      {!standaloneViewer && mode === "builder" && widgets.length > 0 && (
-        <button
-          onClick={handleAddWidget}
-          className="fixed bottom-6 right-6 z-40 flex h-14 w-14 items-center justify-center rounded-full bg-primary text-primary-foreground shadow-lg transition-transform hover:scale-105"
-        >
-          <Plus className="h-6 w-6" />
-        </button>
-      )}
+
 
       {editorOpen && (
         <ChartEditor
@@ -400,80 +442,51 @@ export default function DashboardCanvas({
         />
       )}
 
+      <TitleEditDialog
+        widget={titleEditWidget}
+        onClose={() => setTitleEditWidget(null)}
+        onSave={(updates) => {
+          if (!titleEditWidget) return;
+          pushToUndoStack();
+          updateWidget(titleEditWidget.id, updates);
+          setTitleEditWidget(null);
+        }}
+      />
+
+      <TextEditDialog
+        widget={textEditWidget}
+        onClose={() => setTextEditWidget(null)}
+        onSave={(updates) => {
+          if (!textEditWidget) return;
+          pushToUndoStack();
+          updateWidget(textEditWidget.id, updates);
+          setTextEditWidget(null);
+        }}
+      />
+
+      <FilterEditDialog
+        widget={filterEditWidget}
+        onClose={() => setFilterEditWidget(null)}
+        onSave={(updates) => {
+          if (!filterEditWidget) return;
+          pushToUndoStack();
+          updateWidget(filterEditWidget.id, updates);
+          setFilterEditWidget(null);
+        }}
+      />
+
       <ImageEditDialog
         widget={imageEditWidget}
+        dashboardId={dashIdRef.current}
+        ownerId={dashboard.owner_id}
         onClose={() => setImageEditWidget(null)}
-        onSave={(url, caption) => {
+        onSave={(updates) => {
           if (!imageEditWidget) return;
           pushToUndoStack();
-          updateWidget(imageEditWidget.id, {
-            chart_config: { url },
-            text_content: caption || null,
-          });
+          updateWidget(imageEditWidget.id, updates);
           setImageEditWidget(null);
         }}
       />
     </div>
-  );
-}
-
-function ImageEditDialog({
-  widget,
-  onClose,
-  onSave,
-}: {
-  widget: Widget | null;
-  onClose: () => void;
-  onSave: (url: string, caption: string) => void;
-}) {
-  const [url, setUrl] = useState("");
-  const [caption, setCaption] = useState("");
-
-  useEffect(() => {
-    if (widget) {
-      setUrl((widget.chart_config?.url as string) ?? "");
-      setCaption(widget.text_content ?? "");
-    }
-  }, [widget]);
-
-  return (
-    <Dialog open={!!widget} onOpenChange={(open) => !open && onClose()}>
-      <DialogContent className="sm:max-w-md">
-        <DialogHeader>
-          <DialogTitle>Edit Image</DialogTitle>
-        </DialogHeader>
-        <div className="space-y-4 pt-2">
-          <div className="space-y-2">
-            <label className="text-sm font-medium">Image URL</label>
-            <Input
-              value={url}
-              onChange={(e) => setUrl(e.target.value)}
-              placeholder="https://..."
-            />
-          </div>
-          {url && (
-            <img
-              src={url}
-              alt="Preview"
-              className="h-32 w-full rounded border object-cover"
-            />
-          )}
-          <div className="space-y-2">
-            <label className="text-sm font-medium">Caption (optional)</label>
-            <Input
-              value={caption}
-              onChange={(e) => setCaption(e.target.value)}
-              placeholder="Image caption..."
-            />
-          </div>
-          <div className="flex justify-end gap-2">
-            <Button variant="outline" onClick={onClose}>
-              Cancel
-            </Button>
-            <Button onClick={() => onSave(url, caption)}>Save</Button>
-          </div>
-        </div>
-      </DialogContent>
-    </Dialog>
   );
 }

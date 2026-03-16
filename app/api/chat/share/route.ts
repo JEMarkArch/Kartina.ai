@@ -1,5 +1,6 @@
-import { createClient } from "@/lib/supabase/server";
 import { createAdminClient } from "@/lib/supabase/admin";
+import { getClientContext, handleClientError } from "@/lib/client-context";
+import { requireRole } from "@/lib/permissions";
 import { NextResponse } from "next/server";
 import { randomBytes } from "crypto";
 
@@ -18,13 +19,12 @@ function getBaseUrl(request: Request): string {
 }
 
 export async function POST(request: Request) {
-  const supabase = await createClient();
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
-
-  if (!user) {
-    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  let ctx;
+  try {
+    ctx = await getClientContext();
+    requireRole(ctx.role, "chat");
+  } catch (err) {
+    return handleClientError(err);
   }
 
   const body = await request.json();
@@ -37,18 +37,20 @@ export async function POST(request: Request) {
     );
   }
 
-  const { data: conversation } = await supabase
+  const admin = createAdminClient();
+
+  const { data: conversation } = await admin
     .from("conversations")
-    .select("id, owner_id")
+    .select("id")
     .eq("id", conversationId)
+    .eq("workspace_id", ctx.clientId)
     .single();
 
-  if (!conversation || conversation.owner_id !== user.id) {
+  if (!conversation) {
     return NextResponse.json({ error: "Forbidden" }, { status: 403 });
   }
 
   const shareToken = generateShareToken();
-  const admin = createAdminClient();
 
   const { error } = await admin
     .from("conversations")

@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
-import { createClient } from "@/lib/supabase/server";
 import { createAdminClient } from "@/lib/supabase/admin";
+import { getClientContext, handleClientError } from "@/lib/client-context";
+import { requireRole } from "@/lib/permissions";
 
 interface SchemaMeta {
   name: string;
@@ -9,12 +10,12 @@ interface SchemaMeta {
 }
 
 export async function GET() {
-  const supabase = await createClient();
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
-  if (!user) {
-    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  let ctx;
+  try {
+    ctx = await getClientContext();
+    requireRole(ctx.role, "datasets.read");
+  } catch (err) {
+    return handleClientError(err);
   }
 
   const admin = createAdminClient();
@@ -22,13 +23,16 @@ export async function GET() {
   const { data: datasets } = await admin
     .from("datasets")
     .select("id, name, created_at, data_sources(id, file_name, table_name, schema_meta, row_count)")
-    .eq("owner_id", user.id)
+    .eq("workspace_id", ctx.clientId)
     .order("created_at", { ascending: false });
 
-  const { data: allLinks } = await admin
-    .from("column_links")
-    .select("*")
-    .eq("owner_id", user.id);
+  const datasetIds = (datasets ?? []).map((d) => d.id);
+  const { data: allLinks } = datasetIds.length > 0
+    ? await admin
+        .from("column_links")
+        .select("*")
+        .in("dataset_id", datasetIds)
+    : { data: [] };
 
   const links = allLinks ?? [];
 
@@ -42,7 +46,7 @@ export async function GET() {
 
   // Build unified schema per dataset (merge all sources' schemas)
   const datasetInfos = (datasets ?? []).map((ds) => {
-    const sources = (ds.data_sources ?? []) as {
+    const sources = (ds.data_sources ?? []) as unknown as {
       id: string;
       file_name: string;
       table_name: string;
@@ -95,11 +99,11 @@ export async function GET() {
   }[] = [];
 
   for (const link of links) {
-    const dsA = sourceToDataset.get(link.source_a_id);
-    const dsB = sourceToDataset.get(link.source_b_id);
+    const dsA = sourceToDataset.get(link.source_a_id ?? "");
+    const dsB = sourceToDataset.get(link.source_b_id ?? "");
     if (!dsA || !dsB) continue;
 
-    const key = datasetLinkKey(dsA, link.source_a_col, dsB, link.source_b_col, link.link_type);
+    const key = datasetLinkKey(dsA, link.source_a_col ?? "", dsB, link.source_b_col ?? "", link.link_type ?? "inner");
     if (seen.has(key)) continue;
     seen.add(key);
 
@@ -107,9 +111,9 @@ export async function GET() {
       id: link.id,
       datasetAId: dsA,
       datasetBId: dsB,
-      colA: link.source_a_col,
-      colB: link.source_b_col,
-      linkType: link.link_type,
+      colA: link.source_a_col ?? "",
+      colB: link.source_b_col ?? "",
+      linkType: link.link_type ?? "inner",
     });
   }
 
@@ -161,11 +165,11 @@ export async function GET() {
     allSources,
     columnLinks: links.map((l) => ({
       id: l.id,
-      sourceAId: l.source_a_id,
-      sourceBId: l.source_b_id,
-      sourceACol: l.source_a_col,
-      sourceBCol: l.source_b_col,
-      linkType: l.link_type,
+      sourceAId: l.source_a_id ?? "",
+      sourceBId: l.source_b_id ?? "",
+      sourceACol: l.source_a_col ?? "",
+      sourceBCol: l.source_b_col ?? "",
+      linkType: l.link_type ?? "inner",
     })),
   });
 }

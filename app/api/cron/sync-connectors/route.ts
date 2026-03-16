@@ -54,11 +54,11 @@ export async function GET(request: Request) {
         }
 
         const credentials: DecryptedCredentials = JSON.parse(
-          decrypt(connector.credentials_enc)
+          decrypt(connector.credentials_enc!)
         );
 
         const files = await provider.listFiles(
-          connector.config,
+          connector.config as Record<string, unknown>,
           credentials
         );
 
@@ -73,7 +73,7 @@ export async function GET(request: Request) {
 
         const targetFile = files[0];
         const fileBuffer = await provider.downloadFile(
-          connector.config,
+          connector.config as Record<string, unknown>,
           credentials,
           targetFile.path
         );
@@ -84,7 +84,7 @@ export async function GET(request: Request) {
         const { data: linkedSource } = await admin
           .from("data_sources")
           .select("table_name")
-          .eq("id", connector.data_source_id)
+          .eq("id", connector.data_source_id!)
           .single();
 
         if (linkedSource?.table_name) {

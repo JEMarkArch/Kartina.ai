@@ -1,8 +1,10 @@
 import { createClient } from "@/lib/supabase/server";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { NextResponse } from "next/server";
+import { getClientContext, handleClientError } from "@/lib/client-context";
+import { requireRole, isValidRole } from "@/lib/permissions";
 
-export async function GET() {
+export async function GET(request: Request) {
   const supabase = await createClient();
   const {
     data: { user },
@@ -10,6 +12,56 @@ export async function GET() {
 
   if (!user) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  }
+
+  const { searchParams } = new URL(request.url);
+  const action = searchParams.get("action");
+
+  if (action === "members") {
+    const workspaceId = searchParams.get("workspaceId");
+    if (!workspaceId) {
+      return NextResponse.json({ error: "workspaceId is required" }, { status: 400 });
+    }
+
+    const admin = createAdminClient();
+
+    const { data: callerMembership } = await admin
+      .from("workspace_members")
+      .select("role")
+      .eq("workspace_id", workspaceId)
+      .eq("user_id", user.id)
+      .single();
+
+    if (!callerMembership) {
+      return NextResponse.json({ error: "Not a member of this workspace" }, { status: 403 });
+    }
+
+    const { data: members, error } = await admin
+      .from("workspace_members")
+      .select("id, user_id, role, joined_at")
+      .eq("workspace_id", workspaceId);
+
+    if (error) {
+      return NextResponse.json({ error: error.message }, { status: 500 });
+    }
+
+    const emailMap: Record<string, string> = {};
+    try {
+      for (const m of members ?? []) {
+        if (!m.user_id) continue;
+        const { data: { user: u } } = await admin.auth.admin.getUserById(m.user_id);
+        if (u?.email) emailMap[m.user_id] = u.email;
+      }
+    } catch {
+      // Fallback: emails will be null
+    }
+
+    const enriched = (members ?? []).map((m) => ({
+      ...m,
+      email: (m.user_id ? emailMap[m.user_id] : null) ?? null,
+    }));
+
+    return NextResponse.json({ members: enriched });
   }
 
   const admin = createAdminClient();
@@ -23,7 +75,7 @@ export async function GET() {
     return NextResponse.json({ error: error.message }, { status: 500 });
   }
 
-  const workspaces = (data ?? []).map((m) => {
+  const workspaces = ((data ?? []) as unknown as Array<{ workspace_id: string; role: string; workspaces: Record<string, unknown> | Record<string, unknown>[] }>).map((m) => {
     const ws = Array.isArray(m.workspaces) ? m.workspaces[0] : m.workspaces;
     return { ...(ws as Record<string, unknown>), role: m.role };
   });
@@ -77,7 +129,7 @@ export async function POST(request: Request) {
   await admin.from("workspace_members").insert({
     workspace_id: workspace.id,
     user_id: user.id,
-    role: "owner",
+    role: "admin",
     invited_by: user.id,
   });
 
@@ -105,25 +157,25 @@ export async function PATCH(request: Request) {
     .eq("user_id", user.id)
     .single();
 
-  if (!membership || membership.role !== "owner") {
+  if (!membership || membership.role !== "admin") {
     return NextResponse.json({ error: "Forbidden" }, { status: 403 });
   }
 
   if (action === "invite") {
     const { email, role } = body;
 
-    if (!email || !["editor", "viewer"].includes(role)) {
+    if (!email || !isValidRole(role)) {
       return NextResponse.json(
-        { error: "Valid email and role (editor/viewer) are required" },
+        { error: "Valid email and role (admin/editor/reviewer/viewer) are required" },
         { status: 400 }
       );
     }
 
-    const { data: invitedUsers } = await admin
-      .from("auth.users")
+    const { data: invitedUsers } = await (admin
+      .from("auth.users" as any) as any)
       .select("id")
       .eq("email", email)
-      .limit(1);
+      .limit(1) as { data: { id: string }[] | null };
 
     const targetUserId = invitedUsers?.[0]?.id;
     if (!targetUserId) {
@@ -178,6 +230,25 @@ export async function PATCH(request: Request) {
       .delete()
       .eq("id", memberId)
       .eq("workspace_id", workspaceId);
+
+    if (error) {
+      return NextResponse.json({ error: error.message }, { status: 500 });
+    }
+
+    return NextResponse.json({ success: true });
+  }
+
+  if (action === "rename") {
+    const { name } = body;
+
+    if (!name?.trim()) {
+      return NextResponse.json({ error: "Name is required" }, { status: 400 });
+    }
+
+    const { error } = await admin
+      .from("workspaces")
+      .update({ name: name.trim() })
+      .eq("id", workspaceId);
 
     if (error) {
       return NextResponse.json({ error: error.message }, { status: 500 });

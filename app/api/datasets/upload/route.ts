@@ -1,11 +1,13 @@
-import { createClient } from "@/lib/supabase/server";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { NextResponse } from "next/server";
 import { sanitizeTableName, generateShortId } from "@/lib/utils";
 import { executeAdminSql } from "@/lib/sql/admin-query";
+import { getClientContext, handleClientError } from "@/lib/client-context";
+import { requireRole } from "@/lib/permissions";
 import Papa from "papaparse";
 import * as XLSX from "xlsx";
 import { XMLParser } from "fast-xml-parser";
+import type { Json } from "@/lib/supabase/database.types";
 
 const PG_TYPE_MAP: Record<string, string> = {
   string: "text",
@@ -176,23 +178,31 @@ function escapeSqlValue(value: unknown, pgType: string): string {
 }
 
 export async function POST(request: Request) {
-  const supabase = await createClient();
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
-
-  if (!user) {
-    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  let ctx;
+  try {
+    ctx = await getClientContext();
+    requireRole(ctx.role, "datasets.write");
+  } catch (err) {
+    return handleClientError(err);
   }
+  const user = ctx.user;
 
   const formData = await request.formData();
   const files = formData.getAll("files") as File[];
   const datasetName = formData.get("datasetName") as string;
   const existingDatasetId = formData.get("existingDatasetId") as string | null;
   const columnTypesRaw = formData.get("columnTypes") as string | null;
-  const columnTypes: Record<string, string> = columnTypesRaw
-    ? JSON.parse(columnTypesRaw)
-    : {};
+  let columnTypes: Record<string, string> = {};
+  if (columnTypesRaw) {
+    try {
+      columnTypes = JSON.parse(columnTypesRaw);
+    } catch {
+      return NextResponse.json(
+        { error: "Invalid columnTypes JSON" },
+        { status: 400 }
+      );
+    }
+  }
 
   if (!files.length) {
     return NextResponse.json({ error: "No files provided" }, { status: 400 });
@@ -214,7 +224,7 @@ export async function POST(request: Request) {
       .from("datasets")
       .select("id, name")
       .eq("id", existingDatasetId)
-      .eq("owner_id", user.id)
+      .eq("workspace_id", ctx.clientId)
       .single();
 
     if (!existing) {
@@ -224,7 +234,7 @@ export async function POST(request: Request) {
   } else {
     const { data: created, error: datasetError } = await admin
       .from("datasets")
-      .insert({ owner_id: user.id, name: datasetName.trim() })
+      .insert({ owner_id: user.id, name: datasetName.trim(), workspace_id: ctx.clientId })
       .select()
       .single();
 
@@ -446,7 +456,7 @@ export async function POST(request: Request) {
         file_type: fileType,
         storage_path: storagePath,
         table_name: tableName,
-        schema_meta: schemaMeta,
+        schema_meta: schemaMeta as unknown as Json,
         row_count: rows.length,
       })
       .select()

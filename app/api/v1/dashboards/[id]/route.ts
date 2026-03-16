@@ -25,7 +25,7 @@ export async function GET(
     .from("dashboards")
     .select("id, title, dataset_id, layout, filters, is_public, created_at, updated_at")
     .eq("id", id)
-    .eq("owner_id", auth.userId)
+    .eq("workspace_id", auth.workspaceId)
     .single();
 
   if (error || !dashboard) {

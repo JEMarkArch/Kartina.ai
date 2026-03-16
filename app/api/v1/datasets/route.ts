@@ -25,7 +25,7 @@ export async function GET(request: Request) {
   const { data, error, count } = await admin
     .from("datasets")
     .select("id, name, created_at", { count: "exact" })
-    .eq("owner_id", auth.userId)
+    .eq("workspace_id", auth.workspaceId)
     .order("created_at", { ascending: false })
     .range(offset, offset + perPage - 1);
 

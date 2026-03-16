@@ -1,4 +1,8 @@
 import { createClient } from "@/lib/supabase/server";
+import { createAdminClient } from "@/lib/supabase/admin";
+import { canAccess, type ClientRole } from "@/lib/permissions";
+import { resolveClientId } from "@/lib/client-context";
+import { redirect } from "next/navigation";
 import { notFound } from "next/navigation";
 import Link from "next/link";
 import { Button } from "@/components/ui/button";
@@ -64,19 +68,41 @@ export default async function DatasetDetailPage({
   const { id } = await params;
   const supabase = await createClient();
 
-  const { data: dataset } = await supabase
+  const {
+    data: { user },
+  } = await supabase.auth.getUser();
+  if (!user) redirect("/login");
+
+  const clientId = await resolveClientId(user.id);
+  if (!clientId) redirect("/login");
+
+  const admin = createAdminClient();
+  const { data: membership } = await admin
+    .from("workspace_members")
+    .select("role")
+    .eq("workspace_id", clientId)
+    .eq("user_id", user.id)
+    .single();
+
+  const role = (membership?.role ?? "viewer") as ClientRole;
+  if (!canAccess(role, "datasets.read")) redirect("/chat");
+
+  const canWrite = canAccess(role, "datasets.write");
+
+  const { data: dataset } = await admin
     .from("datasets")
     .select("*, data_sources(*)")
     .eq("id", id)
-    .single();
+    .eq("workspace_id", clientId)
+    .single() as unknown as { data: Dataset | null };
 
   if (!dataset) notFound();
 
-  const ds = dataset as Dataset;
+  const ds = dataset;
 
   const sourceIds = ds.data_sources.map((s) => s.id);
   const { data: links } = sourceIds.length
-    ? await supabase
+    ? await admin
         .from("column_links")
         .select("*")
         .or(
@@ -107,24 +133,26 @@ export default async function DatasetDetailPage({
 
   const connectedDatasets: RemoteDataset[] = [];
   if (remoteSourceIds.size > 0) {
-    const { data: remoteSources } = await supabase
+    const { data: remoteSources } = await admin
       .from("data_sources")
       .select("id, dataset_id, schema_meta, row_count")
       .in("id", Array.from(remoteSourceIds));
 
-    for (const rs of remoteSources ?? []) {
-      srcToDsMap.set(rs.id, (rs as { dataset_id: string }).dataset_id);
+    for (const rs of (remoteSources ?? []) as { id: string; dataset_id: string; schema_meta: unknown; row_count: number }[]) {
+      srcToDsMap.set(rs.id, rs.dataset_id);
     }
 
     const remoteDatasetIds = new Set(
-      (remoteSources ?? []).map((s: { dataset_id: string }) => s.dataset_id)
+      ((remoteSources ?? []) as { dataset_id: string }[]).map((s) => s.dataset_id)
     );
 
     if (remoteDatasetIds.size > 0) {
-      const { data: remoteDsList } = await supabase
+      const { data: remoteDsList } = await admin
         .from("datasets")
         .select("id, name, data_sources(id, schema_meta, row_count)")
-        .in("id", Array.from(remoteDatasetIds));
+        .in("id", Array.from(remoteDatasetIds)) as unknown as {
+          data: { id: string; name: string; data_sources: { id: string; schema_meta: { name: string; original_name?: string; type: string }[]; row_count: number }[] }[] | null;
+        };
 
       for (const rds of remoteDsList ?? []) {
         const rdsSources = (rds.data_sources ?? []) as {
@@ -180,35 +208,41 @@ export default async function DatasetDetailPage({
           </p>
         </div>
         <div className="flex items-center gap-2">
-          <Link href={`/datasets/${ds.id}/link`}>
-            <Button variant="outline" size="sm">
-              <Link2 className="mr-1.5 h-4 w-4" />
-              Join Data
-              {columnLinks.length > 0 && (
-                <span className="ml-1.5 inline-flex h-5 min-w-5 items-center justify-center rounded-full bg-primary px-1 text-[10px] font-bold text-primary-foreground">
-                  {columnLinks.length}
-                </span>
-              )}
-            </Button>
-          </Link>
+          {canWrite && (
+            <Link href={`/datasets/${ds.id}/link`}>
+              <Button variant="outline" size="sm">
+                <Link2 className="mr-1.5 h-4 w-4" />
+                Join Data
+                {columnLinks.length > 0 && (
+                  <span className="ml-1.5 inline-flex h-5 min-w-5 items-center justify-center rounded-full bg-primary px-1 text-[10px] font-bold text-primary-foreground">
+                    {columnLinks.length}
+                  </span>
+                )}
+              </Button>
+            </Link>
+          )}
           <Link href={`/chat/${ds.id}`}>
             <Button variant="outline" size="sm">
               <MessageSquare className="mr-1.5 h-4 w-4" />
               Open in Chat
             </Button>
           </Link>
-          <UploadDialog datasetId={ds.id} datasetName={ds.name}>
-            <Button size="sm">
-              <Plus className="mr-1.5 h-4 w-4" />
-              Add Data Source
-            </Button>
-          </UploadDialog>
-          <DeleteDatasetButton
-            datasetId={ds.id}
-            datasetName={ds.name}
-            sourceCount={ds.data_sources.length}
-            joinCount={columnLinks.length}
-          />
+          {canWrite && (
+            <>
+              <UploadDialog datasetId={ds.id} datasetName={ds.name}>
+                <Button size="sm">
+                  <Plus className="mr-1.5 h-4 w-4" />
+                  Add Data Source
+                </Button>
+              </UploadDialog>
+              <DeleteDatasetButton
+                datasetId={ds.id}
+                datasetName={ds.name}
+                sourceCount={ds.data_sources.length}
+                joinCount={columnLinks.length}
+              />
+            </>
+          )}
         </div>
       </div>
 

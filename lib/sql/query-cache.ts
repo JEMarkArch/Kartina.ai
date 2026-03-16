@@ -40,12 +40,13 @@ export function hashQuery(
   datasetId: string,
   filterParams: Record<string, unknown> | null
 ): string {
-  const payload = JSON.stringify({
-    sql: normalizedSql,
-    datasetId,
-    filters: filterParams ?? null,
-  });
-  return createHash("sha256").update(payload).digest("hex");
+  const h = createHash("sha256");
+  h.update(normalizedSql);
+  h.update("\0");
+  h.update(datasetId);
+  h.update("\0");
+  if (filterParams) h.update(JSON.stringify(filterParams));
+  return h.digest("hex");
 }
 
 export async function getCachedResult(
@@ -64,7 +65,7 @@ export async function getCachedResult(
     .gt("expires_at", new Date().toISOString())
     .single();
 
-  return data ?? null;
+  return (data as unknown as CachedResult | null) ?? null;
 }
 
 export async function cacheResult(

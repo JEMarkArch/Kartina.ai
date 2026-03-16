@@ -1,36 +1,35 @@
 import { NextResponse } from "next/server";
-import { createClient } from "@/lib/supabase/server";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { executeAdminSql } from "@/lib/sql/admin-query";
+import { getClientContext, handleClientError } from "@/lib/client-context";
+import { requireRole } from "@/lib/permissions";
 
 export async function DELETE(
   _request: Request,
   { params }: { params: Promise<{ id: string }> }
 ) {
-  const supabase = await createClient();
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
-  if (!user) {
-    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  let ctx;
+  try {
+    ctx = await getClientContext();
+    requireRole(ctx.role, "datasets.write");
+  } catch (err) {
+    return handleClientError(err);
   }
 
   const { id: datasetId } = await params;
   const admin = createAdminClient();
 
-  // Verify dataset belongs to user
   const { data: dataset } = await admin
     .from("datasets")
     .select("id")
     .eq("id", datasetId)
-    .eq("owner_id", user.id)
+    .eq("workspace_id", ctx.clientId)
     .single();
 
   if (!dataset) {
     return NextResponse.json({ error: "Dataset not found" }, { status: 404 });
   }
 
-  // Fetch all sources in this dataset
   const { data: sources } = await admin
     .from("data_sources")
     .select("id, table_name, storage_path")
@@ -38,7 +37,6 @@ export async function DELETE(
 
   const sourceIds = (sources ?? []).map((s) => s.id);
 
-  // Delete all column_links referencing any source in this dataset
   if (sourceIds.length > 0) {
     const orFilter = sourceIds
       .flatMap((id) => [`source_a_id.eq.${id}`, `source_b_id.eq.${id}`])
@@ -46,7 +44,6 @@ export async function DELETE(
     await admin.from("column_links").delete().or(orFilter);
   }
 
-  // Drop dynamic tables and remove storage files
   for (const src of sources ?? []) {
     if (src.table_name) {
       try {
@@ -60,12 +57,10 @@ export async function DELETE(
     }
   }
 
-  // Delete all data_sources
   if (sourceIds.length > 0) {
     await admin.from("data_sources").delete().eq("dataset_id", datasetId);
   }
 
-  // Delete the dataset itself
   await admin.from("datasets").delete().eq("id", datasetId);
 
   return NextResponse.json({ success: true, deleted: datasetId });

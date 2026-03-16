@@ -89,8 +89,7 @@ export default memo(function WidgetRenderer({ widget, isBuilder, onUpdateContent
 
       if (cancelled) return;
 
-      const { data: result, error: err } = await supabaseRef.current
-        .rpc("execute_query", { query_text: queryText });
+      const { data: result, error: err } = await (supabaseRef.current.rpc as any)("execute_query", { query_text: queryText }) as { data: Record<string, unknown>[] | null; error: { message: string } | null };
 
       if (cancelled) return;
       if (err) {
@@ -107,18 +106,27 @@ export default memo(function WidgetRenderer({ widget, isBuilder, onUpdateContent
   }, [widget.source_query, widget.widget_type, filterKey]);
 
   if (widget.widget_type === "text") {
+    const so = (widget.style_overrides ?? {}) as Record<string, unknown>;
+    const textStyle: React.CSSProperties = {
+      fontFamily: so.fontFamily && so.fontFamily !== "inherit" ? (so.fontFamily as string) : undefined,
+      fontSize: so.fontSize ? `${so.fontSize}px` : undefined,
+      color: (so.color as string) || undefined,
+      textAlign: (so.textAlign as React.CSSProperties["textAlign"]) || undefined,
+      lineHeight: (so.lineHeight as number) || undefined,
+    };
     return (
-      <div className="h-full overflow-auto p-4">
+      <div className="h-full overflow-auto p-4" style={textStyle}>
         {isBuilder && onUpdateContent ? (
           <textarea
-            className="h-full w-full resize-none bg-transparent text-sm leading-relaxed outline-none"
-            style={{ wordBreak: "break-word", overflowWrap: "break-word" }}
+            key={widget.text_content ?? ""}
+            className="h-full w-full resize-none bg-transparent outline-none"
+            style={{ wordBreak: "break-word", overflowWrap: "break-word", font: "inherit", color: "inherit", textAlign: "inherit", lineHeight: "inherit" }}
             defaultValue={widget.text_content ?? ""}
             onBlur={(e) => onUpdateContent({ text_content: e.target.value })}
             placeholder="Enter text..."
           />
         ) : (
-          <p className="whitespace-pre-wrap break-words text-sm leading-relaxed">
+          <p className="whitespace-pre-wrap break-words">
             {widget.text_content ?? ""}
           </p>
         )}
@@ -127,18 +135,29 @@ export default memo(function WidgetRenderer({ widget, isBuilder, onUpdateContent
   }
 
   if (widget.widget_type === "title") {
-    const level = (widget.style_overrides?.level as number) ?? 1;
-    const sizeClass =
+    const so = (widget.style_overrides ?? {}) as Record<string, unknown>;
+    const titleStyle: React.CSSProperties = {
+      fontFamily: so.fontFamily && so.fontFamily !== "inherit" ? (so.fontFamily as string) : undefined,
+      fontSize: so.fontSize ? `${so.fontSize}px` : undefined,
+      fontWeight: so.fontWeight ? Number(so.fontWeight) : undefined,
+      color: (so.color as string) || undefined,
+      textAlign: (so.textAlign as React.CSSProperties["textAlign"]) || undefined,
+    };
+    const hasSo = !!so.fontSize;
+    const level = (so.level as number) ?? 1;
+    const sizeClass = hasSo ? "" :
       level <= 1
         ? "text-2xl font-bold"
         : level === 2
           ? "text-xl font-semibold"
           : "text-lg font-medium";
     return (
-      <div className="flex h-full items-center overflow-hidden p-4">
+      <div className="flex h-full items-center overflow-hidden p-4" style={titleStyle}>
         {isBuilder && onUpdateContent ? (
           <input
+            key={widget.text_content ?? "Title"}
             className={`w-full min-w-0 bg-transparent outline-none ${sizeClass}`}
+            style={{ font: "inherit", color: "inherit", textAlign: "inherit" }}
             defaultValue={widget.text_content ?? "Title"}
             onBlur={(e) => onUpdateContent({ text_content: e.target.value })}
             placeholder="Title"
@@ -155,13 +174,21 @@ export default memo(function WidgetRenderer({ widget, isBuilder, onUpdateContent
       (widget.chart_config?.url as string) ??
       (widget.chart_config?.storage_path as string) ??
       "";
+    const so = (widget.style_overrides ?? {}) as Record<string, unknown>;
+    const objectFit = (so.objectFit as string) ?? "cover";
+    const borderRadius = (so.borderRadius as number) ?? 0;
+    const altText = (so.altText as string) || widget.text_content || "Dashboard image";
     return (
       <div className="flex h-full flex-col items-center justify-center p-2">
         {url ? (
           <img
             src={url}
-            alt={widget.text_content ?? "Dashboard image"}
-            className="h-full w-full rounded object-cover"
+            alt={altText}
+            className="h-full w-full"
+            style={{
+              objectFit: objectFit as React.CSSProperties["objectFit"],
+              borderRadius: borderRadius === 9999 ? "9999px" : borderRadius ? `${borderRadius}px` : undefined,
+            }}
           />
         ) : (
           <p className="text-sm text-muted-foreground">No image set</p>

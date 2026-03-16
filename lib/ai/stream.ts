@@ -1,3 +1,8 @@
+const KEEP_ALIVE_BUF = Buffer.from(": keep-alive\n\n");
+const DONE_BUF = Buffer.from("data: [DONE]\n\n");
+const DATA_PREFIX = Buffer.from("data: ");
+const DATA_SUFFIX = Buffer.from("\n\n");
+
 export function createSSEStream(): {
   stream: ReadableStream;
   writer: {
@@ -6,7 +11,6 @@ export function createSSEStream(): {
   };
 } {
   let controller: ReadableStreamDefaultController<Uint8Array>;
-  const encoder = new TextEncoder();
 
   const stream = new ReadableStream<Uint8Array>({
     start(c) {
@@ -22,7 +26,7 @@ export function createSSEStream(): {
   keepAliveInterval = setInterval(() => {
     if (!closed) {
       try {
-        controller.enqueue(encoder.encode(": keep-alive\n\n"));
+        controller.enqueue(KEEP_ALIVE_BUF);
       } catch {
       }
     }
@@ -34,8 +38,8 @@ export function createSSEStream(): {
       writeEvent(data: Record<string, unknown>) {
         if (closed) return;
         try {
-          const payload = `data: ${JSON.stringify(data)}\n\n`;
-          controller.enqueue(encoder.encode(payload));
+          const jsonBuf = Buffer.from(JSON.stringify(data));
+          controller.enqueue(Buffer.concat([DATA_PREFIX, jsonBuf, DATA_SUFFIX]));
         } catch {
         }
       },
@@ -44,7 +48,7 @@ export function createSSEStream(): {
         closed = true;
         if (keepAliveInterval) clearInterval(keepAliveInterval);
         try {
-          controller.enqueue(encoder.encode("data: [DONE]\n\n"));
+          controller.enqueue(DONE_BUF);
           controller.close();
         } catch {
         }

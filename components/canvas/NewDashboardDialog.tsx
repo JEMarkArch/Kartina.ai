@@ -3,6 +3,7 @@
 import { useState, useEffect } from "react";
 import { useRouter } from "next/navigation";
 import { createClient } from "@/lib/supabase/client";
+import type { Json } from "@/lib/supabase/database.types";
 import {
   Dialog,
   DialogTrigger,
@@ -71,12 +72,13 @@ export default function NewDashboardDialog({
       .select("id, name, data_sources(id, file_name)")
       .eq("owner_id", userId)
       .order("created_at", { ascending: false })
-      .then(({ data }) => {
+      .then(({ data }: { data: unknown }) => {
         if (data) {
-          const mapped = data.map((d) => ({
+          const rows = data as { id: string; name: string; data_sources: { id: string; file_name: string }[] }[];
+          const mapped = rows.map((d) => ({
             id: d.id,
             name: d.name,
-            sources: ((d.data_sources ?? []) as { id: string; file_name: string }[]),
+            sources: (d.data_sources ?? []),
           }));
           setDatasets(mapped);
           if (mapped.length > 0 && !selectedDataset) {
@@ -112,8 +114,8 @@ export default function NewDashboardDialog({
       const insertRow: Record<string, unknown> = {
         owner_id: userId,
         title,
-        layout: [],
-        filters: [],
+        layout: [] as unknown as Json,
+        filters: [] as unknown as Json,
         is_public: false,
         scope,
       };
@@ -127,9 +129,9 @@ export default function NewDashboardDialog({
 
       const { data, error } = await supabase
         .from("dashboards")
-        .insert(insertRow)
+        .insert(insertRow as any)
         .select("id")
-        .single();
+        .single() as unknown as { data: { id: string } | null; error: { message: string } | null };
 
       if (data && !error) {
         setOpen(false);

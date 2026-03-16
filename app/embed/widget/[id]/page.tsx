@@ -22,7 +22,9 @@ export default async function EmbedWidgetPage({
     .from("widgets")
     .select("id, widget_type, chart_config, source_query, style_overrides, dashboard_id, text_content")
     .eq("id", id)
-    .single();
+    .single() as unknown as {
+      data: { id: string; widget_type: string | null; chart_config: Record<string, unknown> | null; source_query: string | null; style_overrides: Record<string, unknown> | null; dashboard_id: string; text_content: string | null } | null;
+    };
 
   if (!widget) return notFound();
 
@@ -30,7 +32,9 @@ export default async function EmbedWidgetPage({
     .from("dashboards")
     .select("id, share_token, is_public, owner_id")
     .eq("id", widget.dashboard_id)
-    .single();
+    .single() as unknown as {
+      data: { id: string; share_token: string | null; is_public: boolean | null; owner_id: string } | null;
+    };
 
   if (!dashboard || !dashboard.is_public || dashboard.share_token !== token) {
     return notFound();
@@ -51,7 +55,7 @@ export default async function EmbedWidgetPage({
 
   const isDark = theme === "dark";
   const refreshSeconds = refresh ? parseInt(refresh, 10) : null;
-  const chartConfig = widget.chart_config ?? {};
+  const chartConfig = (widget.chart_config ?? {}) as Record<string, unknown>;
 
   return (
     <html lang="en" className={isDark ? "dark" : ""}>
@@ -95,7 +99,7 @@ export default async function EmbedWidgetPage({
               rows.length > 0 ? (
                 <div className="chart-placeholder">
                   <span>
-                    Chart: {chartConfig.type ?? "bar"} — {rows.length} data
+                    Chart: {String(chartConfig.type ?? "bar")} — {rows.length} data
                     points ({columns.join(", ")})
                   </span>
                 </div>

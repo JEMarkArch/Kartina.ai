@@ -1,5 +1,6 @@
 import { createAdminClient } from "@/lib/supabase/admin";
 import { signPayload } from "./signer";
+import type { Json } from "@/lib/supabase/database.types";
 
 export async function dispatchWebhook(
   event: string,
@@ -47,7 +48,7 @@ export async function dispatchWebhook(
     await admin.from("webhook_deliveries").insert({
       webhook_id: webhook.id,
       event,
-      payload: { event, data: payload },
+      payload: { event, data: payload } as unknown as Json,
       response_code: responseCode,
       status,
       attempts: 1,

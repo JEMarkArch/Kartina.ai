@@ -21,7 +21,11 @@ export async function analyzeQueryPerformance(
   const explainSql = `EXPLAIN (ANALYZE true, FORMAT JSON) ${sql}`;
   const result = await executeAdminQuery(explainSql);
 
-  const plan = Array.isArray(result) ? result[0]?.["QUERY PLAN"]?.[0] : result;
+  const resultRows = result as unknown as Record<string, unknown>[];
+  const rawPlan = Array.isArray(resultRows)
+    ? (resultRows[0]?.["QUERY PLAN"] as QueryPlanNode[] | undefined)?.[0]
+    : (result as unknown as QueryPlanNode);
+  const plan: QueryPlanNode | null = rawPlan ?? null;
   const suggestions: string[] = [];
 
   function walkPlan(node: QueryPlanNode | null | undefined) {
@@ -49,7 +53,7 @@ export async function analyzeQueryPerformance(
     }
   }
 
-  walkPlan(plan?.Plan ?? plan);
+  walkPlan((plan as QueryPlanNode & { Plan?: QueryPlanNode })?.Plan ?? plan);
 
   if (suggestions.length === 0) {
     suggestions.push("No obvious optimizations detected.");

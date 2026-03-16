@@ -6,20 +6,21 @@ import { Badge } from "@/components/ui/badge";
 import { Select } from "@/components/ui/select";
 import { Trash2, Loader2 } from "lucide-react";
 import InviteFlow from "./InviteFlow";
+import type { ClientRole } from "@/lib/permissions";
 
 interface Member {
   id: string;
   user_id: string;
   email: string;
   name?: string;
-  role: "owner" | "editor" | "viewer";
+  role: ClientRole;
   avatar_url?: string;
 }
 
 interface MemberManagerProps {
   workspaceId: string;
   members: Member[];
-  currentUserRole: string;
+  currentUserRole: ClientRole;
 }
 
 function getInitials(member: Member): string {
@@ -35,8 +36,10 @@ function getInitials(member: Member): string {
 }
 
 const roleColors: Record<string, string> = {
-  owner: "bg-amber-100 text-amber-800 dark:bg-amber-900/30 dark:text-amber-400",
+  admin: "bg-amber-100 text-amber-800 dark:bg-amber-900/30 dark:text-amber-400",
   editor: "bg-blue-100 text-blue-800 dark:bg-blue-900/30 dark:text-blue-400",
+  reviewer:
+    "bg-purple-100 text-purple-800 dark:bg-purple-900/30 dark:text-purple-400",
   viewer: "bg-gray-100 text-gray-800 dark:bg-gray-900/30 dark:text-gray-400",
 };
 
@@ -48,7 +51,7 @@ export default function MemberManager({
   const [members, setMembers] = useState<Member[]>(initialMembers);
   const [updatingId, setUpdatingId] = useState<string | null>(null);
   const [removingId, setRemovingId] = useState<string | null>(null);
-  const isOwner = currentUserRole === "owner";
+  const isAdmin = currentUserRole === "admin";
 
   async function handleRoleChange(memberId: string, newRole: string) {
     setUpdatingId(memberId);
@@ -66,7 +69,7 @@ export default function MemberManager({
       if (res.ok) {
         setMembers((prev) =>
           prev.map((m) =>
-            m.id === memberId ? { ...m, role: newRole as Member["role"] } : m
+            m.id === memberId ? { ...m, role: newRole as ClientRole } : m
           )
         );
       }
@@ -126,14 +129,16 @@ export default function MemberManager({
               )}
             </div>
 
-            {isOwner && member.role !== "owner" ? (
+            {isAdmin && member.role !== "admin" ? (
               <Select
                 value={member.role}
                 onChange={(e) => handleRoleChange(member.id, e.target.value)}
                 disabled={updatingId === member.id}
                 className="h-8 w-28"
               >
+                <option value="admin">Admin</option>
                 <option value="editor">Editor</option>
+                <option value="reviewer">Reviewer</option>
                 <option value="viewer">Viewer</option>
               </Select>
             ) : (
@@ -142,7 +147,7 @@ export default function MemberManager({
               </Badge>
             )}
 
-            {isOwner && member.role !== "owner" && (
+            {isAdmin && member.role !== "admin" && (
               <Button
                 variant="ghost"
                 size="icon"
@@ -161,13 +166,15 @@ export default function MemberManager({
         ))}
       </div>
 
-      <div className="border-t border-border pt-4">
-        <h3 className="mb-3 text-sm font-semibold">Invite Members</h3>
-        <InviteFlow
-          workspaceId={workspaceId}
-          onInvite={() => window.location.reload()}
-        />
-      </div>
+      {isAdmin && (
+        <div className="border-t border-border pt-4">
+          <h3 className="mb-3 text-sm font-semibold">Invite Members</h3>
+          <InviteFlow
+            workspaceId={workspaceId}
+            onInvite={() => window.location.reload()}
+          />
+        </div>
+      )}
     </div>
   );
 }

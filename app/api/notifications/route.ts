@@ -1,14 +1,15 @@
 import { NextResponse } from "next/server";
-import { createClient } from "@/lib/supabase/server";
+import { getClientContext, handleClientError } from "@/lib/client-context";
+import { requireRole } from "@/lib/permissions";
 import { createAdminClient } from "@/lib/supabase/admin";
 
 export async function GET() {
-  const supabase = await createClient();
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
-  if (!user) {
-    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  let ctx;
+  try {
+    ctx = await getClientContext();
+    requireRole(ctx.role, "notifications");
+  } catch (err) {
+    return handleClientError(err);
   }
 
   try {
@@ -16,7 +17,7 @@ export async function GET() {
     const { data: notifications, error } = await admin
       .from("notifications")
       .select("*")
-      .eq("owner_id", user.id)
+      .or(`workspace_id.eq.${ctx.clientId},owner_id.eq.${ctx.user.id}`)
       .order("created_at", { ascending: false })
       .limit(50);
 
@@ -33,12 +34,12 @@ export async function GET() {
 }
 
 export async function POST(request: Request) {
-  const supabase = await createClient();
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
-  if (!user) {
-    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  let ctx;
+  try {
+    ctx = await getClientContext();
+    requireRole(ctx.role, "notifications");
+  } catch (err) {
+    return handleClientError(err);
   }
 
   try {
@@ -57,7 +58,7 @@ export async function POST(request: Request) {
       .from("notifications")
       .update({ is_read: true })
       .in("id", notificationIds)
-      .eq("owner_id", user.id);
+      .eq("owner_id", ctx.user.id);
 
     if (error) throw error;
 
@@ -72,12 +73,12 @@ export async function POST(request: Request) {
 }
 
 export async function PUT(request: Request) {
-  const supabase = await createClient();
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
-  if (!user) {
-    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  let ctx;
+  try {
+    ctx = await getClientContext();
+    requireRole(ctx.role, "notifications");
+  } catch (err) {
+    return handleClientError(err);
   }
 
   try {
@@ -109,18 +110,18 @@ export async function PUT(request: Request) {
           frequency: schedule.frequency,
           custom_interval_days: schedule.customIntervalDays,
           grace_period_hours: schedule.gracePeriodHours,
-          next_due_at: schedule.nextDueAt,
+          next_due_at: schedule.nextDueAt ?? new Date().toISOString(),
         })
         .eq("id", existing.id);
     } else {
       await admin.from("data_source_schedules").insert({
         data_source_id: dataSourceId,
-        owner_id: user.id,
+        owner_id: ctx.user.id,
         is_active: schedule.enabled,
         frequency: schedule.frequency,
         custom_interval_days: schedule.customIntervalDays,
         grace_period_hours: schedule.gracePeriodHours,
-        next_due_at: schedule.nextDueAt,
+        next_due_at: schedule.nextDueAt ?? new Date().toISOString(),
       });
     }
 

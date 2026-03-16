@@ -1,4 +1,5 @@
-import { createClient } from "@/lib/supabase/server";
+import { getClientContext, handleClientError } from "@/lib/client-context";
+import { requireRole } from "@/lib/permissions";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { NextResponse } from "next/server";
 import { randomBytes } from "crypto";
@@ -21,28 +22,27 @@ export async function POST(
   request: Request,
   { params }: { params: Promise<{ id: string }> }
 ) {
-  const supabase = await createClient();
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
-
-  if (!user) {
-    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  let ctx;
+  try {
+    ctx = await getClientContext();
+    requireRole(ctx.role, "dashboards.write");
+  } catch (err) {
+    return handleClientError(err);
   }
 
   const { id } = await params;
-  const { data: dashboard } = await supabase
+  const admin = createAdminClient();
+  const { data: dashboard } = await admin
     .from("dashboards")
-    .select("id, owner_id")
+    .select("id, workspace_id")
     .eq("id", id)
     .single();
 
-  if (!dashboard || dashboard.owner_id !== user.id) {
+  if (!dashboard || dashboard.workspace_id !== ctx.clientId) {
     return NextResponse.json({ error: "Forbidden" }, { status: 403 });
   }
 
   const shareToken = generateShareToken();
-  const admin = createAdminClient();
 
   const { error } = await admin
     .from("dashboards")
@@ -70,27 +70,25 @@ export async function DELETE(
   _request: Request,
   { params }: { params: Promise<{ id: string }> }
 ) {
-  const supabase = await createClient();
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
-
-  if (!user) {
-    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  let ctx;
+  try {
+    ctx = await getClientContext();
+    requireRole(ctx.role, "dashboards.write");
+  } catch (err) {
+    return handleClientError(err);
   }
 
   const { id } = await params;
-  const { data: dashboard } = await supabase
+  const admin = createAdminClient();
+  const { data: dashboard } = await admin
     .from("dashboards")
-    .select("id, owner_id")
+    .select("id, workspace_id")
     .eq("id", id)
     .single();
 
-  if (!dashboard || dashboard.owner_id !== user.id) {
+  if (!dashboard || dashboard.workspace_id !== ctx.clientId) {
     return NextResponse.json({ error: "Forbidden" }, { status: 403 });
   }
-
-  const admin = createAdminClient();
 
   const { error } = await admin
     .from("dashboards")
@@ -111,23 +109,23 @@ export async function GET(
   request: Request,
   { params }: { params: Promise<{ id: string }> }
 ) {
-  const supabase = await createClient();
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
-
-  if (!user) {
-    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  let ctx;
+  try {
+    ctx = await getClientContext();
+    requireRole(ctx.role, "dashboards.write");
+  } catch (err) {
+    return handleClientError(err);
   }
 
   const { id } = await params;
-  const { data: dashboard } = await supabase
+  const admin = createAdminClient();
+  const { data: dashboard } = await admin
     .from("dashboards")
-    .select("id, owner_id, is_public, share_token")
+    .select("id, workspace_id, is_public, share_token")
     .eq("id", id)
     .single();
 
-  if (!dashboard || dashboard.owner_id !== user.id) {
+  if (!dashboard || dashboard.workspace_id !== ctx.clientId) {
     return NextResponse.json({ error: "Forbidden" }, { status: 403 });
   }
 

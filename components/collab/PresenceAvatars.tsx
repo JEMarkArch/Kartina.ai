@@ -53,14 +53,16 @@ export default function PresenceAvatars({ channelName }: PresenceAvatarsProps) {
   useEffect(() => {
     const supabase = createClient();
     let channel: ReturnType<typeof supabase.channel> | null = null;
+    let disposed = false;
 
     supabase.auth.getUser().then(({ data: { user } }) => {
-      if (!user) return;
+      if (!user || disposed) return;
 
       channel = supabase.channel(channelName);
 
       channel
         .on("presence", { event: "sync" }, () => {
+          if (disposed) return;
           const state = channel!.presenceState<{
             userId: string;
             email: string;
@@ -86,7 +88,7 @@ export default function PresenceAvatars({ channelName }: PresenceAvatarsProps) {
           setUsers(present);
         })
         .subscribe(async (status) => {
-          if (status === "SUBSCRIBED") {
+          if (status === "SUBSCRIBED" && !disposed) {
             await channel!.track({
               userId: user.id,
               email: user.email,
@@ -97,6 +99,7 @@ export default function PresenceAvatars({ channelName }: PresenceAvatarsProps) {
     });
 
     return () => {
+      disposed = true;
       if (channel) {
         supabase.removeChannel(channel);
       }

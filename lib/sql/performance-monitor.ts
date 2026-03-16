@@ -43,5 +43,5 @@ export async function getSlowQueries(
     throw new Error(error.message);
   }
 
-  return data ?? [];
+  return (data as unknown as PerformanceEntry[]) ?? [];
 }

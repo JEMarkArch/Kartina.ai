@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
-import { createClient } from "@/lib/supabase/server";
+import { getClientContext, handleClientError } from "@/lib/client-context";
+import { requireRole } from "@/lib/permissions";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { executeAdminQuery, executeAdminSql } from "@/lib/sql/admin-query";
 
@@ -13,12 +14,12 @@ export async function GET(
   request: NextRequest,
   { params }: { params: Promise<{ id: string }> }
 ) {
-  const supabase = await createClient();
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
-  if (!user) {
-    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  let ctx;
+  try {
+    ctx = await getClientContext();
+    requireRole(ctx.role, "datasets.read");
+  } catch (err) {
+    return handleClientError(err);
   }
 
   const { id } = await params;
@@ -33,6 +34,17 @@ export async function GET(
 
   try {
     const admin = createAdminClient();
+
+    const { data: dataset } = await admin
+      .from("datasets")
+      .select("id")
+      .eq("id", id)
+      .eq("workspace_id", ctx.clientId)
+      .single();
+
+    if (!dataset) {
+      return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+    }
 
     const query = admin
       .from("data_sources")
@@ -57,7 +69,7 @@ export async function GET(
     // Build unified column list from all sources
     const colMap = new Map<string, SchemaMeta>();
     for (const src of sources) {
-      for (const col of (src.schema_meta as SchemaMeta[]) ?? []) {
+      for (const col of (src.schema_meta as unknown as SchemaMeta[]) ?? []) {
         if (!colMap.has(col.name)) colMap.set(col.name, col);
       }
     }
@@ -84,13 +96,13 @@ export async function GET(
       }
 
       const countSql = `SELECT count(*)::int as total FROM "${source.table_name}" ${whereClause}`;
-      const countResult = (await executeAdminQuery(countSql)) as { total: number }[] | null;
+      const countResult = (await executeAdminQuery(countSql)) as unknown as { total: number }[] | null;
       const totalRows = Array.isArray(countResult) ? countResult[0]?.total ?? 0 : 0;
 
       const dataSql = `SELECT ${selectCols} FROM "${source.table_name}" ${whereClause} ORDER BY ctid LIMIT ${pageSize} OFFSET ${offset}`;
       let rows: Record<string, unknown>[];
       try {
-        const result = await executeAdminQuery(dataSql);
+        const result = await executeAdminQuery(dataSql) as unknown as Record<string, unknown>[];
         rows = Array.isArray(result) ? result : [];
       } catch (queryErr) {
         console.error("rows: data query failed:", queryErr);
@@ -104,7 +116,7 @@ export async function GET(
         pageSize,
         totalPages: Math.ceil(totalRows / pageSize),
         sourceId: source.id,
-        tableName: source.table_name,
+        tableName: source.table_name!,
         columns: unifiedCols,
       });
     }
@@ -124,9 +136,9 @@ export async function GET(
     const validParts: string[] = [];
     for (const src of sources) {
       try {
-        await executeAdminQuery(`SELECT 1 FROM "${src.table_name}" LIMIT 0`);
+        await executeAdminQuery(`SELECT 1 FROM "${src.table_name!}" LIMIT 0`);
         validParts.push(
-          buildSelectForSource(src.table_name, (src.schema_meta as SchemaMeta[]) ?? [])
+          buildSelectForSource(src.table_name!, (src.schema_meta as unknown as SchemaMeta[]) ?? [])
         );
       } catch {
         // Table was dropped — skip it
@@ -159,13 +171,13 @@ export async function GET(
     }
 
     const countSql = `SELECT count(*)::int as total FROM (${unionSql}) _combined ${whereClause}`;
-    const countResult = (await executeAdminQuery(countSql)) as { total: number }[] | null;
+    const countResult = (await executeAdminQuery(countSql)) as unknown as { total: number }[] | null;
     const totalRows = Array.isArray(countResult) ? countResult[0]?.total ?? 0 : 0;
 
     const dataSql = `SELECT * FROM (${unionSql}) _combined ${whereClause} ORDER BY _source_table, _row_ctid LIMIT ${pageSize} OFFSET ${offset}`;
     let rows: Record<string, unknown>[];
     try {
-      const result = await executeAdminQuery(dataSql);
+      const result = await executeAdminQuery(dataSql) as unknown as Record<string, unknown>[];
       rows = Array.isArray(result) ? result : [];
     } catch (queryErr) {
       console.error("rows: combined query failed:", queryErr);
@@ -192,12 +204,12 @@ export async function PATCH(
   request: Request,
   { params }: { params: Promise<{ id: string }> }
 ) {
-  const supabase = await createClient();
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
-  if (!user) {
-    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  let ctx;
+  try {
+    ctx = await getClientContext();
+    requireRole(ctx.role, "datasets.write");
+  } catch (err) {
+    return handleClientError(err);
   }
 
   const { id } = await params;
@@ -240,10 +252,10 @@ export async function PATCH(
       if (!matched) {
         return NextResponse.json({ error: "Invalid source table" }, { status: 403 });
       }
-      tableName = matched.table_name;
+      tableName = matched.table_name ?? undefined;
     } else if (sourceId) {
       const matched = sources?.find((s) => s.id === sourceId);
-      tableName = matched?.table_name;
+      tableName = matched?.table_name ?? undefined;
     }
 
     if (!tableName) {
@@ -251,7 +263,7 @@ export async function PATCH(
     }
 
     const validSource = sources?.find((s) => s.table_name === tableName);
-    const validColumns = ((validSource?.schema_meta as SchemaMeta[]) ?? []).map((c) => c.name);
+    const validColumns = ((validSource?.schema_meta as unknown as SchemaMeta[]) ?? []).map((c) => c.name);
     if (!validColumns.includes(column)) {
       return NextResponse.json({ error: "Invalid column name" }, { status: 400 });
     }

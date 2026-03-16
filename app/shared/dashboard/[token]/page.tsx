@@ -15,7 +15,9 @@ export default async function SharedDashboardPage({ params }: Props) {
     .select("*, widgets(*), datasets(*)")
     .eq("share_token", token)
     .eq("is_public", true)
-    .single();
+    .single() as unknown as {
+      data: { id: string; title: string | null; owner_id: string; dataset_id: string | null; is_public: boolean | null; share_token: string | null; widgets: Record<string, unknown>[]; datasets: Record<string, unknown> | null; [key: string]: unknown } | null;
+    };
 
   if (!dashboard) {
     return (
@@ -38,7 +40,7 @@ export default async function SharedDashboardPage({ params }: Props) {
 
       <main className="flex-1">
         <DashboardCanvas
-          dashboard={dashboard}
+          dashboard={{ ...dashboard, title: dashboard.title ?? "Untitled Dashboard" } as any}
           dataset={dataset}
           isOwner={false}
           standaloneViewer

@@ -10,12 +10,10 @@ export function verifySignature(
   secret: string
 ): boolean {
   const expected = signPayload(payload, secret);
-  try {
-    return timingSafeEqual(
-      Buffer.from(signature, "hex"),
-      Buffer.from(expected, "hex")
-    );
-  } catch {
+  const sigBuf = Buffer.from(signature, "hex");
+  const expBuf = Buffer.from(expected, "hex");
+  if (sigBuf.length !== expBuf.length) {
     return false;
   }
+  return timingSafeEqual(sigBuf, expBuf);
 }

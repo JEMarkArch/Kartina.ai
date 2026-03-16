@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
-import { createClient } from "@/lib/supabase/server";
+import { getClientContext, handleClientError } from "@/lib/client-context";
+import { requireRole } from "@/lib/permissions";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { executeAdminSql } from "@/lib/sql/admin-query";
 import { parseFile } from "@/lib/parsers";
@@ -8,13 +9,14 @@ export async function POST(
   request: Request,
   { params }: { params: Promise<{ id: string }> }
 ) {
-  const supabase = await createClient();
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
-  if (!user) {
-    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  let ctx;
+  try {
+    ctx = await getClientContext();
+    requireRole(ctx.role, "datasets.write");
+  } catch (err) {
+    return handleClientError(err);
   }
+  const user = ctx.user;
 
   const { id: datasetId } = await params;
 
@@ -33,7 +35,6 @@ export async function POST(
       .from("data_sources")
       .select("id, table_name, schema_meta")
       .eq("dataset_id", datasetId)
-      .eq("owner_id", user.id)
       .order("created_at", { ascending: true })
       .limit(1);
 
@@ -117,12 +118,12 @@ export async function DELETE(
   request: Request,
   { params }: { params: Promise<{ id: string }> }
 ) {
-  const supabase = await createClient();
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
-  if (!user) {
-    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  let ctx;
+  try {
+    ctx = await getClientContext();
+    requireRole(ctx.role, "datasets.write");
+  } catch (err) {
+    return handleClientError(err);
   }
 
   const { id: datasetId } = await params;
@@ -143,7 +144,6 @@ export async function DELETE(
       .select("id, table_name, storage_path")
       .eq("id", sourceId)
       .eq("dataset_id", datasetId)
-      .eq("owner_id", user.id)
       .single();
 
     if (!source) {

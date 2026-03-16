@@ -1,7 +1,10 @@
 import { NextResponse } from "next/server";
-import { createClient } from "@/lib/supabase/server";
+import { getClientContext, handleClientError } from "@/lib/client-context";
+import { requireRole } from "@/lib/permissions";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { executeAdminQuery, executeAdminSql } from "@/lib/sql/admin-query";
+import { isSafeIdentifier } from "@/lib/utils";
+import type { Json } from "@/lib/supabase/database.types";
 
 interface LevelDefinition {
   position: number;
@@ -25,13 +28,14 @@ export async function POST(
   request: Request,
   { params }: { params: Promise<{ id: string }> }
 ) {
-  const supabase = await createClient();
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
-  if (!user) {
-    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  let ctx;
+  try {
+    ctx = await getClientContext();
+    requireRole(ctx.role, "datasets.write");
+  } catch (err) {
+    return handleClientError(err);
   }
+  const user = ctx.user;
 
   const { id } = await params;
 
@@ -56,7 +60,7 @@ export async function POST(
         .update({
           delimiter,
           expected_levels: expectedLevels,
-          level_definitions: levelDefinitions,
+          level_definitions: levelDefinitions as unknown as Json,
           violation_mode: violationMode,
           updated_at: new Date().toISOString(),
         })
@@ -69,7 +73,7 @@ export async function POST(
           column_name: columnName,
           delimiter,
           expected_levels: expectedLevels,
-          level_definitions: levelDefinitions,
+          level_definitions: levelDefinitions as unknown as Json,
           violation_mode: violationMode,
           owner_id: user.id,
         })
@@ -80,9 +84,16 @@ export async function POST(
       activeTaxonomyId = inserted.id;
     }
 
+    if (!isSafeIdentifier(columnName)) {
+      return NextResponse.json(
+        { error: "Invalid column name" },
+        { status: 400 }
+      );
+    }
+
     const { data: source } = await admin
       .from("data_sources")
-      .select("table_name")
+      .select("table_name, dataset_id")
       .eq("id", dataSourceId)
       .single();
 
@@ -91,6 +102,17 @@ export async function POST(
         { error: "Data source table not found" },
         { status: 404 }
       );
+    }
+
+    const { data: dataset } = await admin
+      .from("datasets")
+      .select("id")
+      .eq("id", source.dataset_id!)
+      .eq("workspace_id", ctx.clientId)
+      .single();
+
+    if (!dataset) {
+      return NextResponse.json({ error: "Forbidden" }, { status: 403 });
     }
 
     const rows = await executeAdminQuery(

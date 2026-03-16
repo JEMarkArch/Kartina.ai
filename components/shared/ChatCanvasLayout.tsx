@@ -1,7 +1,6 @@
 "use client";
 
 import { useState, useEffect, useCallback, useRef } from "react";
-import { createClient } from "@/lib/supabase/client";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -63,6 +62,7 @@ interface ChatCanvasLayoutProps {
   dashboard?: DashboardData | null;
   isOwner?: boolean;
   chatWidthPercent?: number;
+  chatCollapsed?: boolean;
 }
 
 export default function ChatCanvasLayout({
@@ -76,6 +76,7 @@ export default function ChatCanvasLayout({
   dashboard: preloadedDashboard,
   isOwner = true,
   chatWidthPercent = 50,
+  chatCollapsed = false,
 }: ChatCanvasLayoutProps) {
   const [dashboards, setDashboards] = useState<DashboardOption[]>([]);
   const [loadingList, setLoadingList] = useState(false);
@@ -102,28 +103,23 @@ export default function ChatCanvasLayout({
   useEffect(() => {
     if (!canvasOpen || preloadedDashboard || selectedDashboardId) return;
     setLoadingList(true);
-    const supabase = createClient();
-    supabase
-      .from("dashboards")
-      .select("id, title, scope, widgets(count)")
-      .eq("owner_id", userId)
-      .order("updated_at", { ascending: false })
-      .then(
-        ({ data }) => {
+    fetch("/api/dashboards/list")
+      .then((res) => (res.ok ? res.json() : null))
+      .then((json) => {
+        if (json?.dashboards) {
           setDashboards(
-            (data ?? []).map((d) => ({
+            json.dashboards.map((d: any) => ({
               id: d.id,
               title: d.title ?? "Untitled",
               scope: d.scope ?? "dataset",
-              widgetCount:
-                (d.widgets as { count: number }[])?.[0]?.count ?? 0,
+              widgetCount: d.widget_count ?? 0,
             }))
           );
-          setLoadingList(false);
-        },
-        () => setLoadingList(false)
-      );
-  }, [canvasOpen, userId, preloadedDashboard, selectedDashboardId]);
+        }
+        setLoadingList(false);
+      })
+      .catch(() => setLoadingList(false));
+  }, [canvasOpen, preloadedDashboard, selectedDashboardId]);
 
   const addPendingChartToStore = useCallback(
     (dashId: string) => {
@@ -153,19 +149,15 @@ export default function ChatCanvasLayout({
   const loadDashboard = useCallback(
     async (id: string) => {
       setLoadingDash(true);
-      const supabase = createClient();
-      const { data } = await supabase
-        .from("dashboards")
-        .select(
-          "*, widgets(*), datasets(*), data_sources:source_id(id, file_name, table_name, schema_meta)"
-        )
-        .eq("id", id)
-        .single();
-      if (data) {
-        setLoadedDashboard(data as DashboardData);
-        setSelectedDashboardId(id);
-        if (pendingChartRef.current) {
-          addPendingChartToStore(id);
+      const res = await fetch(`/api/dashboards/list?id=${id}`);
+      if (res.ok) {
+        const json = await res.json();
+        if (json.dashboard) {
+          setLoadedDashboard(json.dashboard);
+          setSelectedDashboardId(id);
+          if (pendingChartRef.current) {
+            addPendingChartToStore(id);
+          }
         }
       }
       setLoadingDash(false);
@@ -176,25 +168,23 @@ export default function ChatCanvasLayout({
   async function createNewDashboard() {
     const title = newTitle.trim() || "Chat Dashboard";
     setCreating(true);
-    const supabase = createClient();
-    const { data: dash } = await supabase
-      .from("dashboards")
-      .insert({
-        owner_id: userId,
+    const res = await fetch("/api/dashboards/list", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
         title,
-        dataset_id: datasetId === "__datalake__" ? null : datasetId,
-        layout: [],
-        filters: [],
-        is_public: false,
+        datasetId: datasetId === "__datalake__" ? null : datasetId,
         scope: datasetId === "__datalake__" ? "datalake" : "dataset",
-      })
-      .select("id")
-      .single();
+      }),
+    });
     setCreating(false);
-    if (dash) {
-      setShowNewForm(false);
-      setNewTitle("");
-      await loadDashboard(dash.id);
+    if (res.ok) {
+      const json = await res.json();
+      if (json.id) {
+        setShowNewForm(false);
+        setNewTitle("");
+        await loadDashboard(json.id);
+      }
     }
   }
 
@@ -246,23 +236,29 @@ export default function ChatCanvasLayout({
 
   const handleCanvasDragLeave = useCallback(() => setDragOver(false), []);
 
-  const canvasWidth = canvasOpen ? 100 - chatWidthPercent : 0;
+  const effectiveChatWidth = chatCollapsed ? 48 : undefined;
 
   return (
     <div className="flex h-full overflow-hidden">
       <div
-        className="flex h-full min-w-0 flex-col overflow-hidden transition-all duration-300 ease-in-out"
-        style={{ width: canvasOpen ? `${chatWidthPercent}%` : "100%" }}
+        className="flex h-full min-w-0 flex-shrink-0 flex-col overflow-hidden transition-all duration-300 ease-in-out"
+        style={{
+          width: !canvasOpen
+            ? "100%"
+            : effectiveChatWidth
+              ? `${effectiveChatWidth}px`
+              : `${chatWidthPercent}%`,
+        }}
       >
         {children}
       </div>
 
       <div
         className={cn(
-          "flex h-full flex-col overflow-hidden transition-all duration-300 ease-in-out",
+          "flex h-full min-w-0 flex-1 flex-col overflow-hidden transition-all duration-300 ease-in-out",
           canvasOpen ? "border-l border-border" : "w-0"
         )}
-        style={{ width: canvasOpen ? `${canvasWidth}%` : "0%" }}
+        style={!canvasOpen ? { width: "0%" } : undefined}
       >
         {canvasOpen && (
           <>

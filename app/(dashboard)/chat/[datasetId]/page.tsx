@@ -1,4 +1,8 @@
 import { createClient } from "@/lib/supabase/server";
+import { createAdminClient } from "@/lib/supabase/admin";
+import { canAccess, type ClientRole } from "@/lib/permissions";
+import { resolveClientId } from "@/lib/client-context";
+import { redirect } from "next/navigation";
 import { notFound } from "next/navigation";
 import ChatLayout from "@/components/chat/ChatLayout";
 
@@ -30,21 +34,34 @@ export default async function ChatPage({
     data: { user },
   } = await supabase.auth.getUser();
 
-  if (!user) {
-    notFound();
-  }
+  if (!user) redirect("/login");
 
-  const { data: dataset } = await supabase
+  const clientId = await resolveClientId(user.id);
+  if (!clientId) redirect("/login");
+
+  const admin = createAdminClient();
+  const { data: membership } = await admin
+    .from("workspace_members")
+    .select("role")
+    .eq("workspace_id", clientId)
+    .eq("user_id", user.id)
+    .single();
+
+  const role = (membership?.role ?? "viewer") as ClientRole;
+  if (!canAccess(role, "chat")) redirect("/chat");
+
+  const { data: dataset } = await admin
     .from("datasets")
     .select("id, name, created_at, data_sources(id, file_name, table_name, schema_meta, row_count)")
     .eq("id", datasetId)
-    .single();
+    .eq("workspace_id", clientId)
+    .single() as unknown as { data: { id: string; name: string; created_at: string; data_sources: DataSource[] } | null };
 
   if (!dataset) {
     notFound();
   }
 
-  const { data: columnLinks } = await supabase
+  const { data: columnLinks } = await admin
     .from("column_links")
     .select("*")
     .eq("dataset_id", datasetId);

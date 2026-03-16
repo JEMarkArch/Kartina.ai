@@ -25,7 +25,7 @@ export async function GET(
     .from("datasets")
     .select("id, name, created_at")
     .eq("id", id)
-    .eq("owner_id", auth.userId)
+    .eq("workspace_id", auth.workspaceId)
     .single();
 
   if (error || !dataset) {
@@ -36,7 +36,7 @@ export async function GET(
     .from("data_sources")
     .select("id, file_name, file_type, table_name, schema_meta, row_count, last_updated_at")
     .eq("dataset_id", id)
-    .eq("owner_id", auth.userId);
+    .eq("workspace_id", auth.workspaceId);
 
   return NextResponse.json({
     dataset: {

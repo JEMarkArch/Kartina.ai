@@ -1,7 +1,9 @@
 "use client";
 
 import {
+  cloneElement,
   createContext,
+  isValidElement,
   useContext,
   useEffect,
   useRef,
@@ -36,6 +38,16 @@ export function DropdownMenuTrigger({
   asChild?: boolean;
 }) {
   const { open, setOpen } = useContext(DropdownContext);
+
+  if (asChild && isValidElement(children)) {
+    return cloneElement(children as React.ReactElement<any>, {
+      onClick: (e: React.MouseEvent) => {
+        (children as React.ReactElement<any>).props.onClick?.(e);
+        setOpen(!open);
+      },
+    });
+  }
+
   return (
     <button type="button" onClick={() => setOpen(!open)}>
       {children}

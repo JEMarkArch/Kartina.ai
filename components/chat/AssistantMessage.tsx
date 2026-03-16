@@ -1,9 +1,9 @@
 "use client";
 
-import { memo, useState, lazy, Suspense } from "react";
+import { memo, useState, useCallback, lazy, Suspense } from "react";
 import ChartCard from "./ChartCard";
 import type { ChartPayload } from "./ChatLayout";
-import { ChevronRight, Database, AlertCircle } from "lucide-react";
+import { ChevronRight, Database, AlertCircle, Copy, Check } from "lucide-react";
 import { cn } from "@/lib/utils";
 
 const LazyReactMarkdown = lazy(() => import("react-markdown"));
@@ -331,9 +331,23 @@ function renderBlocks(blocks: Block[], onAddToDashboard?: (chart: ChartPayload) 
 
 export default memo(function AssistantMessage({ content, onAddToDashboard }: AssistantMessageProps) {
   const blocks = typeof content === "string" ? [{ type: "text", text: content }] : content;
+  const [copied, setCopied] = useState(false);
+
+  const handleCopy = useCallback(() => {
+    const textParts: string[] = [];
+    const arr = Array.isArray(blocks) ? blocks : [{ type: "text", text: String(content) }];
+    for (const b of arr as Block[]) {
+      if (b.type === "text" && (b as ContentBlock).text) textParts.push((b as ContentBlock).text!);
+    }
+    if (textParts.length === 0) return;
+    navigator.clipboard.writeText(textParts.join("\n\n")).then(() => {
+      setCopied(true);
+      setTimeout(() => setCopied(false), 2000);
+    });
+  }, [blocks, content]);
 
   return (
-    <div className="flex items-start gap-3 px-4 py-3">
+    <div className="group/msg flex items-start gap-3 px-4 py-3">
       <div className="flex h-8 w-8 flex-shrink-0 items-center justify-center rounded-full bg-primary text-xs font-medium text-primary-foreground">
         AI
       </div>
@@ -341,6 +355,17 @@ export default memo(function AssistantMessage({ content, onAddToDashboard }: Ass
         {Array.isArray(blocks) ? renderBlocks(blocks as Block[], onAddToDashboard) : (
           <MarkdownText text={String(content)} />
         )}
+        <div className="flex items-center gap-1 opacity-0 transition-opacity group-hover/msg:opacity-100">
+          <button
+            type="button"
+            onClick={handleCopy}
+            className="flex items-center gap-1 rounded-md px-1.5 py-0.5 text-xs text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+            title="Copy response"
+          >
+            {copied ? <Check className="h-3 w-3" /> : <Copy className="h-3 w-3" />}
+            {copied ? "Copied" : "Copy"}
+          </button>
+        </div>
       </div>
     </div>
   );

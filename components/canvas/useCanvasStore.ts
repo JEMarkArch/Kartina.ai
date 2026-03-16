@@ -116,11 +116,11 @@ export const useCanvasStore = create<CanvasState>((set, get) => ({
   // User-initiated layout change (marks dirty)
   updateLayout: (layout) => set({ layout, isDirty: true }),
 
-  // Grid-initiated sync (does NOT mark dirty) — called from onLayoutChange
+  // Sync from grid — called only on drag/resize stop (does NOT mark dirty)
   syncLayoutFromGrid: (incoming) => {
     const current = get().layout;
 
-    // Bail out if layout hasn't actually changed (prevents infinite render loop)
+    // Bail out if layout hasn't actually changed
     if (current.length === incoming.length) {
       let same = true;
       for (let i = 0; i < current.length; i++) {
@@ -138,17 +138,14 @@ export const useCanvasStore = create<CanvasState>((set, get) => ({
 
     const merged = incoming.map((item) => {
       const existing = currentMap.get(item.i);
-      if (!existing) {
-        return { ...item, minW: item.minW ?? 2, minH: item.minH ?? 2 };
-      }
       return {
         i: item.i,
         x: item.x,
         y: item.y,
         w: item.w,
         h: item.h,
-        minW: existing.minW ?? 2,
-        minH: existing.minH ?? 2,
+        minW: existing?.minW ?? item.minW ?? 2,
+        minH: existing?.minH ?? item.minH ?? 2,
       };
     });
 

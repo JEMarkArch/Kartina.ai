@@ -1,18 +1,20 @@
 import { NextResponse } from "next/server";
-import { createClient } from "@/lib/supabase/server";
+import { getClientContext, handleClientError } from "@/lib/client-context";
+import { requireRole } from "@/lib/permissions";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { executeAdminQuery } from "@/lib/sql/admin-query";
+import { isSafeIdentifier } from "@/lib/utils";
 
 export async function GET(
   _request: Request,
   { params }: { params: Promise<{ id: string }> }
 ) {
-  const supabase = await createClient();
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
-  if (!user) {
-    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  let ctx;
+  try {
+    ctx = await getClientContext();
+    requireRole(ctx.role, "datasets.read");
+  } catch (err) {
+    return handleClientError(err);
   }
 
   const { id } = await params;
@@ -22,7 +24,6 @@ export async function GET(
     .from("calculated_columns")
     .select("*")
     .eq("dataset_id", id)
-    .eq("owner_id", user.id)
     .order("created_at", { ascending: true });
 
   if (error) {
@@ -36,13 +37,14 @@ export async function POST(
   request: Request,
   { params }: { params: Promise<{ id: string }> }
 ) {
-  const supabase = await createClient();
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
-  if (!user) {
-    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  let ctx;
+  try {
+    ctx = await getClientContext();
+    requireRole(ctx.role, "datasets.write");
+  } catch (err) {
+    return handleClientError(err);
   }
+  const user = ctx.user;
 
   const { id } = await params;
   const body = await request.json();
@@ -55,14 +57,25 @@ export async function POST(
     );
   }
 
+  const forbiddenPattern = /\b(DROP|ALTER|DELETE|INSERT|UPDATE|TRUNCATE|CREATE|GRANT|REVOKE|EXEC|EXECUTE|COPY|;)\b/i;
+  if (forbiddenPattern.test(expression)) {
+    return NextResponse.json(
+      { error: "Expression contains forbidden SQL keywords" },
+      { status: 400 }
+    );
+  }
+
   const admin = createAdminClient();
 
   const viewName = `dv_${id.replace(/-/g, "").slice(0, 12)}`;
+  if (!isSafeIdentifier(viewName)) {
+    return NextResponse.json({ error: "Invalid view name" }, { status: 400 });
+  }
 
   try {
     if (preview) {
       const previewSql = `SELECT *, (${expression}) AS _calc_preview FROM "${viewName}" LIMIT 10`;
-      const rows = await executeAdminQuery(previewSql);
+      const rows = await executeAdminQuery(previewSql) as unknown as Record<string, unknown>[] | null;
 
       if (!Array.isArray(rows) || rows.length === 0) {
         return NextResponse.json({
@@ -91,7 +104,7 @@ export async function POST(
     }
 
     const validationSql = `SELECT (${expression}) AS _test FROM "${viewName}" LIMIT 1`;
-    const testRows = await executeAdminQuery(validationSql);
+    const testRows = await executeAdminQuery(validationSql) as unknown as Record<string, unknown>[] | null;
     const inferredType = Array.isArray(testRows) && testRows.length > 0
       ? inferType(testRows[0]._test)
       : "text";
@@ -129,12 +142,12 @@ export async function DELETE(
   request: Request,
   { params }: { params: Promise<{ id: string }> }
 ) {
-  const supabase = await createClient();
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
-  if (!user) {
-    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  let ctx;
+  try {
+    ctx = await getClientContext();
+    requireRole(ctx.role, "datasets.write");
+  } catch (err) {
+    return handleClientError(err);
   }
 
   const { id } = await params;
@@ -153,8 +166,7 @@ export async function DELETE(
     .from("calculated_columns")
     .delete()
     .eq("id", columnId)
-    .eq("dataset_id", id)
-    .eq("owner_id", user.id);
+    .eq("dataset_id", id);
 
   if (error) {
     return NextResponse.json({ error: error.message }, { status: 500 });

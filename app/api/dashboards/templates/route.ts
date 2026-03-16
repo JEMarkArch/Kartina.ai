@@ -1,24 +1,28 @@
-import { createClient } from "@/lib/supabase/server";
+import { getClientContext, handleClientError } from "@/lib/client-context";
+import { requireRole } from "@/lib/permissions";
+import { createAdminClient } from "@/lib/supabase/admin";
 import { NextResponse } from "next/server";
+import type { Json } from "@/lib/supabase/database.types";
 
 export async function GET() {
-  const supabase = await createClient();
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
+  const admin = createAdminClient();
 
-  const { data: system } = await supabase
+  const { data: system } = await admin
     .from("dashboard_templates")
     .select("*")
     .is("owner_id", null);
 
   let userTemplates: Record<string, unknown>[] = [];
-  if (user) {
-    const { data } = await supabase
+  try {
+    const ctx = await getClientContext();
+    requireRole(ctx.role, "dashboards.readPublished");
+    const { data } = await admin
       .from("dashboard_templates")
       .select("*")
-      .eq("owner_id", user.id);
+      .eq("workspace_id", ctx.clientId);
     userTemplates = data ?? [];
+  } catch {
+    // Not authenticated or insufficient permissions — skip user templates
   }
 
   return NextResponse.json({
@@ -28,13 +32,12 @@ export async function GET() {
 }
 
 export async function POST(request: Request) {
-  const supabase = await createClient();
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
-
-  if (!user) {
-    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  let ctx;
+  try {
+    ctx = await getClientContext();
+    requireRole(ctx.role, "dashboards.write");
+  } catch (err) {
+    return handleClientError(err);
   }
 
   let body: {
@@ -81,16 +84,17 @@ export async function POST(request: Request) {
   const finalRequired =
     requiredCols.length > 0 ? requiredCols : extracted;
 
-  const { data, error } = await supabase
+  const admin = createAdminClient();
+  const { data, error } = await admin
     .from("dashboard_templates")
     .insert({
       name,
       description: description ?? null,
       category: category ?? "custom",
-      layout,
-      widget_configs,
-      required_columns: finalRequired,
-      owner_id: user.id,
+      layout: layout as Json,
+      widget_configs: widget_configs as unknown as Json,
+      required_columns: finalRequired as unknown as Json,
+      workspace_id: ctx.clientId,
     })
     .select("id")
     .single();
@@ -102,5 +106,5 @@ export async function POST(request: Request) {
     );
   }
 
-  return NextResponse.json({ id: data.id });
+  return NextResponse.json({ id: data!.id });
 }

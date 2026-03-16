@@ -43,7 +43,8 @@ export function buildDashboardHtml(
         chart: { ...chartField, type: chartField?.type ?? "column" },
         credits: { enabled: false },
       };
-      return `Highcharts.chart('chart-${w.id}', ${JSON.stringify(opts)});`;
+      const safeJson = JSON.stringify(opts).replace(/<\//g, "<\\/");
+      return `Highcharts.chart('chart-${w.id}', ${safeJson});`;
     })
     .join("\n");
 

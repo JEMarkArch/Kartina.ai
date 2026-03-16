@@ -25,7 +25,7 @@ export async function GET(request: Request) {
   const { data, error, count } = await admin
     .from("dashboards")
     .select("id, title, dataset_id, is_public, created_at, updated_at", { count: "exact" })
-    .eq("owner_id", auth.userId)
+    .eq("workspace_id", auth.workspaceId)
     .order("updated_at", { ascending: false })
     .range(offset, offset + perPage - 1);
 

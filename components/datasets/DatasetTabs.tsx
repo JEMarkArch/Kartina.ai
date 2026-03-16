@@ -578,10 +578,10 @@ function JoinsNodeGraph({
       {/* Join type explainer */}
       <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
         {([
-          { type: "inner", label: "Inner Join", desc: "Only rows that match in both", visual: "A ∩ B" },
-          { type: "left", label: "Left Join", desc: "All left + matching right", visual: "A ∪ (A ∩ B)" },
-          { type: "right", label: "Right Join", desc: "All right + matching left", visual: "(A ∩ B) ∪ B" },
-          { type: "full_outer", label: "Full Outer", desc: "All rows from both", visual: "A ∪ B" },
+          { type: "inner", label: "Inner Join", desc: "Only rows that match in both", symbol: "∩" },
+          { type: "left", label: "Left Join", desc: "All left + matching right", symbol: "⊇" },
+          { type: "right", label: "Right Join", desc: "All right + matching left", symbol: "⊆" },
+          { type: "full_outer", label: "Full Outer", desc: "All rows from both", symbol: "∪" },
         ] as const).map((jt) => {
           const count = dsLinks.filter((l) => l.linkType === jt.type).length;
           return (
@@ -593,7 +593,7 @@ function JoinsNodeGraph({
                 <span className="text-xs font-semibold">{jt.label}</span>
                 {count > 0 && <Badge variant="secondary" className="text-[10px]">{count}</Badge>}
               </div>
-              <JoinDiagram type={jt.type} size={48} />
+              <div className="my-1 flex items-center justify-center text-3xl font-light text-primary">{jt.symbol}</div>
               <p className="mt-1 text-[10px] text-muted-foreground">{jt.desc}</p>
             </div>
           );

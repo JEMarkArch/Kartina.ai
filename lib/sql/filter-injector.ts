@@ -18,7 +18,13 @@ const OPERATOR_MAP: Record<string, string> = {
 };
 
 function buildFilterExpr(filter: Filter): Record<string, unknown> {
-  const op = OPERATOR_MAP[filter.operator] ?? filter.operator;
+  const op = OPERATOR_MAP[filter.operator];
+  if (!op) {
+    throw new Error(`Unsupported filter operator: ${filter.operator}`);
+  }
+  if (!/^[a-zA-Z_][a-zA-Z0-9_.]*$/.test(filter.column)) {
+    throw new Error(`Invalid filter column name: ${filter.column}`);
+  }
   const col = { type: "ref", name: filter.column };
 
   if (op === "IN" || op === "NOT IN") {

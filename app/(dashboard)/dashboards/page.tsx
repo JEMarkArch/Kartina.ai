@@ -1,4 +1,6 @@
 import { createClient } from "@/lib/supabase/server";
+import { createAdminClient } from "@/lib/supabase/admin";
+import { resolveClientId } from "@/lib/client-context";
 import { redirect } from "next/navigation";
 import Link from "next/link";
 import { Button } from "@/components/ui/button";
@@ -19,8 +21,11 @@ import {
   Layers,
   Database,
   FileSpreadsheet,
+  BookCheck,
 } from "lucide-react";
 import NewDashboardDialog from "@/components/canvas/NewDashboardDialog";
+import type { ClientRole } from "@/lib/permissions";
+import { canAccess } from "@/lib/permissions";
 
 const SCOPE_META: Record<string, { label: string; icon: typeof Layers; color: string }> = {
   datalake: { label: "Data Lake", icon: Layers, color: "bg-purple-100 text-purple-700 dark:bg-purple-950 dark:text-purple-300" },
@@ -36,11 +41,37 @@ export default async function DashboardsPage() {
 
   if (!user) redirect("/login");
 
-  const { data: dashboards } = await supabase
+  const clientId = await resolveClientId(user.id);
+  if (!clientId) redirect("/login");
+
+  const admin = createAdminClient();
+
+  let role: ClientRole = "viewer";
+  const { data: membership } = await admin
+    .from("workspace_members")
+    .select("role")
+    .eq("workspace_id", clientId)
+    .eq("user_id", user.id)
+    .single();
+  if (membership) role = membership.role as ClientRole;
+
+  const canWrite = canAccess(role, "dashboards.write");
+  const canSeeAll = canAccess(role, "dashboards.readAll");
+
+  let query = admin
     .from("dashboards")
     .select("*, datasets(name), data_sources:source_id(file_name), widgets(count)")
-    .eq("owner_id", user.id)
     .order("created_at", { ascending: false });
+
+  if (clientId) {
+    query = query.eq("workspace_id", clientId);
+  }
+
+  if (!canSeeAll) {
+    query = query.eq("is_published", true);
+  }
+
+  const { data: dashboards } = await query;
 
   if (!dashboards || dashboards.length === 0) {
     return (
@@ -48,14 +79,16 @@ export default async function DashboardsPage() {
         <EmptyState
           icon={LayoutDashboard}
           title="No dashboards yet"
-          description="Create your first dashboard to visualize your data"
+          description={canWrite ? "Create your first dashboard to visualize your data" : "No published dashboards available yet"}
           action={
-            <NewDashboardDialog userId={user.id}>
-              <Button>
-                <Plus className="h-4 w-4" />
-                New Dashboard
-              </Button>
-            </NewDashboardDialog>
+            canWrite ? (
+              <NewDashboardDialog userId={user.id}>
+                <Button>
+                  <Plus className="h-4 w-4" />
+                  New Dashboard
+                </Button>
+              </NewDashboardDialog>
+            ) : undefined
           }
         />
       </div>
@@ -66,12 +99,14 @@ export default async function DashboardsPage() {
     <div className="container mx-auto space-y-6 py-8">
       <div className="flex items-center justify-between">
         <h1 className="text-2xl font-bold">Dashboards</h1>
-        <NewDashboardDialog userId={user.id}>
-          <Button>
-            <Plus className="h-4 w-4" />
-            New Dashboard
-          </Button>
-        </NewDashboardDialog>
+        {canWrite && (
+          <NewDashboardDialog userId={user.id}>
+            <Button>
+              <Plus className="h-4 w-4" />
+              New Dashboard
+            </Button>
+          </NewDashboardDialog>
+        )}
       </div>
 
       <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
@@ -80,6 +115,7 @@ export default async function DashboardsPage() {
           title: string;
           owner_id: string;
           scope?: string;
+          is_published?: boolean;
           updated_at?: string;
           created_at: string;
           datasets?: { name: string } | null;
@@ -116,10 +152,18 @@ export default async function DashboardsPage() {
                     <CardTitle className="text-base">
                       {dashboard.title}
                     </CardTitle>
-                    <Badge variant="secondary">
-                      <BarChart3 className="mr-1 h-3 w-3" />
-                      {widgetCount} widget{widgetCount !== 1 ? "s" : ""}
-                    </Badge>
+                    <div className="flex items-center gap-1.5">
+                      {dashboard.is_published && (
+                        <Badge variant="default" className="gap-1 text-[10px]">
+                          <BookCheck className="h-3 w-3" />
+                          Published
+                        </Badge>
+                      )}
+                      <Badge variant="secondary">
+                        <BarChart3 className="mr-1 h-3 w-3" />
+                        {widgetCount} widget{widgetCount !== 1 ? "s" : ""}
+                      </Badge>
+                    </div>
                   </div>
                   <CardDescription className="flex items-center gap-1.5">
                     <span className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-semibold ${scopeMeta.color}`}>

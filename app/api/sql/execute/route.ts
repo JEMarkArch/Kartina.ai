@@ -1,18 +1,18 @@
-import { createClient } from "@/lib/supabase/server";
 import { NextResponse } from "next/server";
+import { getClientContext, handleClientError } from "@/lib/client-context";
+import { requireRole } from "@/lib/permissions";
 import { executeQuery } from "@/lib/sql/query-executor";
 import { validateQuery } from "@/lib/sql/query-validator";
 import { generateCSV } from "@/lib/export/csv";
 import { generateExcelBuffer } from "@/lib/export/excel";
 
 export async function POST(request: Request) {
-  const supabase = await createClient();
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
-
-  if (!user) {
-    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  let ctx;
+  try {
+    ctx = await getClientContext();
+    requireRole(ctx.role, "queries.write");
+  } catch (err) {
+    return handleClientError(err);
   }
 
   let body: { datasetId?: string; query: string; format?: "json" | "csv" | "xlsx" };
@@ -43,7 +43,7 @@ export async function POST(request: Request) {
   }
 
   try {
-    const { columns, rows } = await executeQuery(query, user.id);
+    const { columns, rows } = await executeQuery(query, ctx.user.id);
 
     if (format === "csv") {
       const csv = generateCSV(columns, rows);
