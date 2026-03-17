@@ -33,6 +33,7 @@ export interface ConnectorProvider {
   type: string;
   displayName: string;
   icon: string;
+  category: "file" | "spreadsheet" | "database";
   configFields: Array<{
     key: string;
     label: string;
@@ -62,4 +63,9 @@ export interface ConnectorProvider {
     credentials: DecryptedCredentials,
     filePath: string
   ) => Promise<Buffer>;
+  fetchRows?: (
+    settings: Record<string, unknown>,
+    credentials: DecryptedCredentials,
+    query: string
+  ) => Promise<{ headers: string[]; rows: unknown[][] }>;
 }

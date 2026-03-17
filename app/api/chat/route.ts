@@ -77,6 +77,51 @@ const RENDER_CHART_TOOL: Anthropic.Tool = {
   },
 };
 
+const RENDER_TABLE_TOOL: Anthropic.Tool = {
+  name: "render_table",
+  description:
+    "Render a structured data table from data you have already queried. " +
+    "Use this when the user asks for a table, report, or when tabular output is more appropriate than a chart " +
+    "(e.g. detailed breakdowns, top-N lists, comparisons, raw data summaries). " +
+    "You can call this alongside render_chart to provide both views. " +
+    "Do NOT call this tool without first obtaining data via execute_sql.",
+  input_schema: {
+    type: "object" as const,
+    properties: {
+      table_config: {
+        type: "object",
+        description:
+          "Table configuration object. Must include: columns (string[] of column headers) " +
+          "and rows (array of arrays, each inner array matching the columns order). " +
+          "Optionally include title (string) for a header above the table. " +
+          "Example: { title: 'Top Campaigns', columns: ['Campaign', 'Impressions', 'Clicks'], " +
+          "rows: [['Campaign A', 50000, 1200], ['Campaign B', 35000, 800]] }",
+        properties: {
+          title: { type: "string", description: "Optional table title" },
+          columns: {
+            type: "array",
+            items: { type: "string" },
+            description: "Column headers",
+          },
+          rows: {
+            type: "array",
+            items: { type: "array" },
+            description: "Data rows (each row is an array matching column order)",
+          },
+        },
+        required: ["columns", "rows"],
+      },
+      insight_summary: {
+        type: "string",
+        description:
+          "A SHORT one-sentence caption for below the table summarizing the key takeaway.",
+      },
+    },
+    required: ["table_config", "insight_summary"],
+    additionalProperties: false,
+  },
+};
+
 function buildSystemPrompt(
   datasetName: string,
   dataSources: Array<{
@@ -86,7 +131,8 @@ function buildSystemPrompt(
     row_count: number;
   }>,
   viewName: string,
-  columnLinks: Array<Record<string, unknown>>
+  columnLinks: Array<Record<string, unknown>>,
+  columnSettings?: Record<string, { aggregation: string | null }>
 ): string {
   const sourceDescriptions = dataSources
     .map((ds) => {
@@ -98,6 +144,7 @@ function buildSystemPrompt(
           const extras = [
             c.distinct_count ? `${c.distinct_count} distinct` : "",
             c.sample_values?.length ? `samples: ${c.sample_values.slice(0, 3).join(", ")}` : "",
+            columnSettings?.[c.name]?.aggregation ? `rollup: ${columnSettings[c.name].aggregation!.toUpperCase()}` : "",
           ].filter(Boolean).join(", ");
           return `  - ${label}${extras ? ` [${extras}]` : ""}`;
         })
@@ -111,29 +158,35 @@ function buildSystemPrompt(
     ? `\nA joined view "${viewName}" is available that combines the above tables. Prefer querying this view when data spans multiple sources.`
     : "";
 
+  const rollupNote = columnSettings && Object.values(columnSettings).some((s) => s.aggregation)
+    ? `\nColumn rollup configuration: When grouping data by dimensions, columns with a configured rollup method MUST use that aggregation function (e.g. if a column has "rollup: SUM", always use SUM() for that column in GROUP BY queries). If no rollup is configured, default to SUM for count-like/additive metrics (impressions, clicks, spend) and AVG for rate-like metrics (cpc, ctr, cpm).`
+    : "";
+
   return `You help users explore their data by writing SQL queries and creating visualizations.
 
 Dataset: "${datasetName}"
 ${sourceDescriptions}
 ${viewNote}
+${rollupNote}
 
 MANDATORY RESPONSE FLOW — follow these steps for EVERY data question:
 1. QUERY: Use execute_sql to fetch the relevant data. Always do this first.
-2. CHART: Use render_chart to create AT LEAST one visualization of the results. NEVER skip this step. Create MULTIPLE charts when different views would add value (e.g. a time-series line chart AND a breakdown pie chart AND a top-N bar chart). Use the full range of Highcharts types: line, column, bar, pie, area, scatter, heatmap, treemap, funnel, gauge, etc.
-3. ANALYZE: Write a thorough text analysis AFTER all charts discussing trends, outliers, comparisons, and actionable takeaways. NEVER skip this step.
+2. VISUALIZE: Use render_chart and/or render_table to present the results. NEVER skip this step. Create MULTIPLE visualizations when different views would add value (e.g. a time-series line chart AND a breakdown pie chart AND a detailed table). Use the full range of Highcharts types: line, column, bar, pie, area, scatter, heatmap, treemap, funnel, gauge, etc. Use render_table for detailed breakdowns, top-N lists, comparisons, and when the user explicitly asks for a table.
+3. ANALYZE: Write a thorough text analysis AFTER all charts/tables discussing trends, outliers, comparisons, and actionable takeaways. NEVER skip this step.
 
-NEVER respond with only SQL query results and no chart. NEVER respond with charts and no text analysis.
-If you call execute_sql, you MUST follow it with render_chart. If you render charts, you MUST follow with a text paragraph analyzing the results.
+NEVER respond with only SQL query results and no chart or table. NEVER respond with charts/tables and no text analysis.
+If you call execute_sql, you MUST follow it with render_chart and/or render_table. If you render charts/tables, you MUST follow with a text paragraph analyzing the results.
 
 Additional guidelines:
 - Write PostgreSQL-compatible SELECT queries only
 - CRITICAL: Always use the exact column names shown in quotes above (e.g. "date", "cost"). These are the actual PostgreSQL column names.
 - Always quote column names with double quotes in SQL
-- CHART CAPTIONS vs ANALYSIS: Each chart's insight_summary is a SHORT one-sentence caption shown beneath the chart. Your full interpretation and analysis must be written as a separate text response AFTER all render_chart calls. Never put your detailed analysis inside insight_summary.
+- CHART/TABLE CAPTIONS vs ANALYSIS: Each chart/table's insight_summary is a SHORT one-sentence caption shown beneath it. Your full interpretation and analysis must be written as a separate text response AFTER all render_chart/render_table calls. Never put your detailed analysis inside insight_summary.
+- Use render_table when the user says "show me a table", "give me a breakdown", "list the top N", or when tabular data is more informative than a chart. Tables are interactive — users can sort, filter, and resize columns.
 - If a query fails, explain the error and try an alternative approach
 - Keep responses focused on data insights — lead with analysis, not just raw numbers
 - For maximum efficiency, invoke multiple independent tools simultaneously rather than sequentially
-- When the user asks to build or create a dashboard, use the build_dashboard tool to assemble all relevant charts and insights into a new dashboard`;
+- When the user asks to build or create a dashboard, use the build_dashboard tool to assemble all relevant charts, tables, and insights into a new dashboard`;
 }
 
 function buildDataLakePrompt(
@@ -143,11 +196,14 @@ function buildDataLakePrompt(
     schema_meta: Array<{ name: string; original_name?: string; type: string; distinct_count?: number; sample_values?: string[] }>;
     row_count: number;
     datasetName: string;
+    datasetId: string;
   }>,
-  columnLinks: Array<Record<string, unknown>>
+  columnLinks: Array<Record<string, unknown>>,
+  allColumnSettings?: Record<string, Record<string, { aggregation: string | null }>>
 ): string {
   const sourceDescriptions = allSources
     .map((ds) => {
+      const dsSettings = allColumnSettings?.[ds.datasetId];
       const cols = (ds.schema_meta ?? [])
         .map((c) => {
           const label = c.original_name && c.original_name !== c.name
@@ -156,6 +212,7 @@ function buildDataLakePrompt(
           const extras = [
             c.distinct_count ? `${c.distinct_count} distinct` : "",
             c.sample_values?.length ? `samples: ${c.sample_values.slice(0, 3).join(", ")}` : "",
+            dsSettings?.[c.name]?.aggregation ? `rollup: ${dsSettings[c.name].aggregation!.toUpperCase()}` : "",
           ].filter(Boolean).join(", ");
           return `  - ${label}${extras ? ` [${extras}]` : ""}`;
         })
@@ -174,31 +231,40 @@ function buildDataLakePrompt(
           .join("\n")}\nUse JOINs across tables when the user asks questions spanning multiple datasets.`
       : "";
 
+  const hasAnyRollup = allColumnSettings && Object.values(allColumnSettings).some(
+    (ds) => Object.values(ds).some((s) => s.aggregation)
+  );
+  const rollupNote = hasAnyRollup
+    ? `\nColumn rollup configuration: When grouping data by dimensions, columns with a configured rollup method MUST use that aggregation function (e.g. if a column has "rollup: SUM", always use SUM() for that column in GROUP BY queries). If no rollup is configured, default to SUM for count-like/additive metrics (impressions, clicks, spend) and AVG for rate-like metrics (cpc, ctr, cpm).`
+    : "";
+
   return `You are a Data Lake assistant. The user has uploaded multiple datasets and you can query across ALL of them.
 
 Available tables:
 ${sourceDescriptions}
 ${linkDesc}
+${rollupNote}
 
 MANDATORY RESPONSE FLOW — follow these steps for EVERY data question:
 1. QUERY: Use execute_sql to fetch the relevant data. Always do this first.
-2. CHART: Use render_chart to create AT LEAST one visualization of the results. NEVER skip this step. Create MULTIPLE charts when different views would add value (e.g. a time-series line chart AND a breakdown pie chart AND a top-N bar chart). Use the full range of Highcharts types: line, column, bar, pie, area, scatter, heatmap, treemap, funnel, gauge, etc.
-3. ANALYZE: Write a thorough text analysis AFTER all charts discussing trends, outliers, comparisons, and actionable takeaways. NEVER skip this step.
+2. VISUALIZE: Use render_chart and/or render_table to present the results. NEVER skip this step. Create MULTIPLE visualizations when different views would add value. Use render_table for detailed breakdowns, top-N lists, comparisons, and when the user explicitly asks for a table. Tables are interactive — users can sort, filter, and resize columns.
+3. ANALYZE: Write a thorough text analysis AFTER all charts/tables discussing trends, outliers, comparisons, and actionable takeaways. NEVER skip this step.
 
-NEVER respond with only SQL query results and no chart. NEVER respond with charts and no text analysis.
-If you call execute_sql, you MUST follow it with render_chart. If you render charts, you MUST follow with a text paragraph analyzing the results.
+NEVER respond with only SQL query results and no chart or table. NEVER respond with charts/tables and no text analysis.
+If you call execute_sql, you MUST follow it with render_chart and/or render_table.
 
 Additional guidelines:
 - Write PostgreSQL-compatible SELECT queries only
 - CRITICAL: Always use the exact column names shown in quotes above (e.g. "date", "cost"). These are the actual PostgreSQL column names.
 - Always quote column names with double quotes in SQL
 - You can JOIN across any tables using the known relationships above
-- CHART CAPTIONS vs ANALYSIS: Each chart's insight_summary is a SHORT one-sentence caption shown beneath the chart. Your full interpretation and analysis must be written as a separate text response AFTER all render_chart calls. Never put your detailed analysis inside insight_summary.
+- CHART/TABLE CAPTIONS vs ANALYSIS: Each chart/table's insight_summary is a SHORT one-sentence caption shown beneath it. Your full interpretation and analysis must be written as a separate text response. Never put your detailed analysis inside insight_summary.
+- Use render_table when the user says "show me a table", "give me a breakdown", "list the top N", or when tabular data is more informative than a chart.
 - If a query fails, explain the error and try an alternative approach
 - Think of ALL the data as one unified data lake — help the user discover cross-dataset insights
 - Keep responses focused on data insights — lead with analysis, not just raw numbers
 - For maximum efficiency, invoke multiple independent tools simultaneously rather than sequentially
-- When the user asks to build or create a dashboard, use the build_dashboard tool to assemble all relevant charts and insights into a new dashboard`;
+- When the user asks to build or create a dashboard, use the build_dashboard tool to assemble all relevant charts, tables, and insights into a new dashboard`;
 }
 
 const BUILD_DASHBOARD_TOOL: Anthropic.Tool = {
@@ -223,20 +289,20 @@ const BUILD_DASHBOARD_TOOL: Anthropic.Tool = {
           properties: {
             widget_type: {
               type: "string",
-              enum: ["chart", "title", "text"],
+              enum: ["chart", "table", "title", "text"],
               description: "Type of widget",
             },
             chart_config: {
               type: "object",
-              description: "Highcharts config (required for chart widgets)",
+              description: "Highcharts config (required for chart widgets). For table widgets, use this for the table_config object with {title?, columns: string[], rows: unknown[][]}.",
             },
             source_query: {
               type: "string",
-              description: "SQL query that produced the chart data (for chart widgets)",
+              description: "SQL query that produced the data (for chart/table widgets)",
             },
             text_content: {
               type: "string",
-              description: "Text content (for title/text widgets)",
+              description: "Text content (for title/text widgets) or insight summary (for table widgets)",
             },
             position: {
               type: "object",
@@ -279,8 +345,8 @@ const EDIT_DASHBOARD_TOOL: Anthropic.Tool = {
       },
       widget_type: {
         type: "string",
-        enum: ["chart", "title", "text", "image"],
-        description: "Widget type (required for add)",
+        enum: ["chart", "table", "title", "text", "image"],
+        description: "Widget type (required for add). Use 'table' for data table widgets.",
       },
       chart_config: {
         type: "object",
@@ -371,6 +437,14 @@ function summarizeToolResult(toolName: string, res: Record<string, unknown> | un
       summary.note = `Showing first ${MAX_ROWS_FOR_AI} of ${rowCount} rows. Summarize trends rather than listing all data.`;
     }
     return JSON.stringify(summary);
+  }
+
+  if (toolName === "render_table") {
+    return JSON.stringify({ rendered: true, type: "table" });
+  }
+
+  if (toolName === "render_chart") {
+    return JSON.stringify({ rendered: true, type: "chart" });
   }
 
   const json = JSON.stringify(res);
@@ -606,7 +680,7 @@ export async function POST(request: Request) {
         table_name: string;
         schema_meta: { name: string; original_name?: string; type: string; distinct_count?: number; sample_values?: string[] }[];
         row_count: number;
-      }[]).map((src) => ({ ...src, datasetName: ds.name }))
+      }[]).map((src) => ({ ...src, datasetName: ds.name, datasetId: ds.id }))
     );
 
     if (!allSources.length) {
@@ -616,7 +690,19 @@ export async function POST(request: Request) {
       });
     }
 
-    systemPrompt = buildDataLakePrompt(allSources, allLinks ?? []);
+    const allColumnSettings: Record<string, Record<string, { aggregation: string | null }>> = {};
+    if (datasetIds.length > 0) {
+      const { data: allSettings } = await admin
+        .from("column_settings")
+        .select("dataset_id, column_name, aggregation")
+        .in("dataset_id", datasetIds);
+      for (const s of allSettings ?? []) {
+        if (!allColumnSettings[s.dataset_id]) allColumnSettings[s.dataset_id] = {};
+        allColumnSettings[s.dataset_id][s.column_name] = { aggregation: s.aggregation };
+      }
+    }
+
+    systemPrompt = buildDataLakePrompt(allSources, allLinks ?? [], allColumnSettings);
   } else if (sourceId) {
     // File-level chat: scope to a single data source
     const { data: source } = await admin
@@ -638,11 +724,23 @@ export async function POST(request: Request) {
       .eq("id", source.dataset_id!)
       .single();
 
+    const colSettingsMap: Record<string, { aggregation: string | null }> = {};
+    if (source.dataset_id) {
+      const { data: colSettings } = await admin
+        .from("column_settings")
+        .select("column_name, aggregation")
+        .eq("dataset_id", source.dataset_id);
+      for (const s of colSettings ?? []) {
+        colSettingsMap[s.column_name] = { aggregation: s.aggregation };
+      }
+    }
+
     systemPrompt = buildSystemPrompt(
       `${dataset?.name ?? "Dataset"} — ${source.file_name}`,
       [source as unknown as { file_name: string; table_name: string; schema_meta: Array<{ name: string; original_name?: string; type: string; distinct_count?: number; sample_values?: string[] }>; row_count: number }],
       "",
-      []
+      [],
+      colSettingsMap
     );
   } else {
     const { data: dataSources } = await admin
@@ -668,12 +766,22 @@ export async function POST(request: Request) {
       });
     }
 
+    const colSettingsMap: Record<string, { aggregation: string | null }> = {};
+    const { data: colSettings } = await admin
+      .from("column_settings")
+      .select("column_name, aggregation")
+      .eq("dataset_id", datasetId);
+    for (const s of colSettings ?? []) {
+      colSettingsMap[s.column_name] = { aggregation: s.aggregation };
+    }
+
     const viewName = `dv_${datasetId.replace(/-/g, "").slice(0, 12)}`;
     systemPrompt = buildSystemPrompt(
       dataset.name,
       dataSources as unknown as Array<{ file_name: string; table_name: string; schema_meta: Array<{ name: string; original_name?: string; type: string; distinct_count?: number; sample_values?: string[] }>; row_count: number }>,
       viewName,
-      columnLinks ?? []
+      columnLinks ?? [],
+      colSettingsMap
     );
   }
 
@@ -714,7 +822,7 @@ export async function POST(request: Request) {
         let localIdx = -1;
         let stopReason: string | null = null;
 
-        const tools: Anthropic.Tool[] = [EXECUTE_SQL_TOOL, RENDER_CHART_TOOL, BUILD_DASHBOARD_TOOL];
+        const tools: Anthropic.Tool[] = [EXECUTE_SQL_TOOL, RENDER_CHART_TOOL, RENDER_TABLE_TOOL, BUILD_DASHBOARD_TOOL];
         if (dashboardId) {
           tools.push(SET_DASHBOARD_FILTER_TOOL);
           tools.push(EDIT_DASHBOARD_TOOL);
@@ -804,6 +912,19 @@ export async function POST(request: Request) {
                   tool_use_id: block.id,
                   tool_name: "render_chart",
                   result: chartResult,
+                });
+              } else if (block.name === "render_table") {
+                const tableResult = {
+                  tableConfig: input.table_config ?? { columns: [], rows: [] },
+                  insightSummary:
+                    typeof input.insight_summary === "string" ? input.insight_summary : "",
+                };
+                toolResults.set(block.id, tableResult);
+                writer.writeEvent({
+                  type: "tool_result",
+                  tool_use_id: block.id,
+                  tool_name: "render_table",
+                  result: tableResult,
                 });
               } else if (block.name === "set_dashboard_filter") {
                 const column = typeof input.column === "string" ? input.column : "";

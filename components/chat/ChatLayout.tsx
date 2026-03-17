@@ -6,11 +6,13 @@ import MessageList from "./MessageList";
 import ChatInput from "./ChatInput";
 import ChatCanvasLayout, {
   type DragChartPayload,
+  type DragTablePayload,
 } from "@/components/shared/ChatCanvasLayout";
 import { Button } from "@/components/ui/button";
 import { PanelLeft } from "lucide-react";
 
 export type ChartPayload = DragChartPayload;
+export type TablePayload = DragTablePayload;
 
 interface SchemaMeta {
   name: string;
@@ -68,6 +70,7 @@ export default memo(function ChatLayout({ dataset, userId, datalake, sourceId }:
 
   const [canvasOpen, setCanvasOpen] = useState(false);
   const [pendingChart, setPendingChart] = useState<DragChartPayload | null>(null);
+  const [pendingTable, setPendingTable] = useState<DragTablePayload | null>(null);
 
   const fetchConversations = useCallback(async () => {
     const params = new URLSearchParams();
@@ -174,6 +177,11 @@ export default memo(function ChatLayout({ dataset, userId, datalake, sourceId }:
 
   const handleAddToDashboard = (chart: DragChartPayload) => {
     setPendingChart(chart);
+    setCanvasOpen(true);
+  };
+
+  const handleAddTableToDashboard = (table: DragTablePayload) => {
+    setPendingTable(table);
     setCanvasOpen(true);
   };
 
@@ -370,11 +378,14 @@ export default memo(function ChatLayout({ dataset, userId, datalake, sourceId }:
       onCanvasClose={() => {
         setCanvasOpen(false);
         setPendingChart(null);
+        setPendingTable(null);
       }}
       userId={userId}
       datasetId={dataset.id}
       pendingChart={pendingChart}
+      pendingTable={pendingTable}
       onChartAdded={() => setPendingChart(null)}
+      onTableAdded={() => setPendingTable(null)}
     >
       <div className="flex h-full overflow-hidden">
         <ConversationSidebar
@@ -407,6 +418,7 @@ export default memo(function ChatLayout({ dataset, userId, datalake, sourceId }:
             messages={messages}
             isStreaming={isStreaming}
             onAddToDashboard={handleAddToDashboard}
+            onAddTableToDashboard={handleAddTableToDashboard}
           />
 
           <ChatInput

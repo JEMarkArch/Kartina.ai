@@ -45,7 +45,7 @@ interface DashboardRecord {
 }
 
 interface WidgetConfig {
-  widget_type?: "chart" | "text" | "filter" | "title" | "image";
+  widget_type?: "chart" | "table" | "text" | "filter" | "title" | "image";
   chart_config?: Record<string, unknown>;
   source_query?: string;
   text_content?: string;

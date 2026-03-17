@@ -107,7 +107,7 @@ export default async function DatasetsPage() {
                     <CardTitle className="text-base">{dataset.name}</CardTitle>
                     <Badge variant="secondary">
                       <Table className="mr-1 h-3 w-3" />
-                      {sourceCount} source{sourceCount !== 1 ? "s" : ""}
+                      {sourceCount} File{sourceCount !== 1 ? "s" : ""}
                     </Badge>
                   </div>
                   <CardDescription className="flex items-center gap-1">

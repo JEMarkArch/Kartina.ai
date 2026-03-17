@@ -15,6 +15,7 @@ export interface Database {
           owner_id: string;
           name: string;
           workspace_id: string | null;
+          overlap_mode: string | null;
           created_at: string;
         };
         Insert: {
@@ -22,6 +23,7 @@ export interface Database {
           owner_id: string;
           name: string;
           workspace_id?: string | null;
+          overlap_mode?: string | null;
           created_at?: string;
         };
         Update: {
@@ -29,6 +31,7 @@ export interface Database {
           owner_id?: string;
           name?: string;
           workspace_id?: string | null;
+          overlap_mode?: string | null;
           created_at?: string;
         };
         Relationships: [];
@@ -46,6 +49,9 @@ export interface Database {
           row_count: number | null;
           last_updated_at: string | null;
           update_count: number | null;
+          overlap_override: string | null;
+          ingestion_status: string | null;
+          schema_issues: Json | null;
           created_at: string;
         };
         Insert: {
@@ -60,6 +66,9 @@ export interface Database {
           row_count?: number | null;
           last_updated_at?: string | null;
           update_count?: number | null;
+          overlap_override?: string | null;
+          ingestion_status?: string | null;
+          schema_issues?: Json | null;
           created_at?: string;
         };
         Update: {
@@ -74,6 +83,9 @@ export interface Database {
           row_count?: number | null;
           last_updated_at?: string | null;
           update_count?: number | null;
+          overlap_override?: string | null;
+          ingestion_status?: string | null;
+          schema_issues?: Json | null;
           created_at?: string;
         };
         Relationships: [
@@ -382,6 +394,8 @@ export interface Database {
           expected_levels: number | null;
           level_definitions: Json;
           violation_mode: string | null;
+          delimiter_mode: string | null;
+          position_delimiters: Json | null;
           updated_at: string | null;
           created_at: string;
         };
@@ -394,6 +408,8 @@ export interface Database {
           expected_levels?: number | null;
           level_definitions: Json;
           violation_mode?: string | null;
+          delimiter_mode?: string | null;
+          position_delimiters?: Json | null;
           updated_at?: string | null;
           created_at?: string;
         };
@@ -406,6 +422,8 @@ export interface Database {
           expected_levels?: number | null;
           level_definitions?: Json;
           violation_mode?: string | null;
+          delimiter_mode?: string | null;
+          position_delimiters?: Json | null;
           updated_at?: string | null;
           created_at?: string;
         };
@@ -428,6 +446,9 @@ export interface Database {
           column_value: string | null;
           violation_type: string | null;
           violation_detail: Json | null;
+          ai_suggestion: string | null;
+          corrected_value: string | null;
+          status: string | null;
           created_at: string;
         };
         Insert: {
@@ -438,6 +459,9 @@ export interface Database {
           column_value?: string | null;
           violation_type?: string | null;
           violation_detail?: Json | null;
+          ai_suggestion?: string | null;
+          corrected_value?: string | null;
+          status?: string | null;
           created_at?: string;
         };
         Update: {
@@ -448,6 +472,9 @@ export interface Database {
           column_value?: string | null;
           violation_type?: string | null;
           violation_detail?: Json | null;
+          ai_suggestion?: string | null;
+          corrected_value?: string | null;
+          status?: string | null;
           created_at?: string;
         };
         Relationships: [
@@ -547,6 +574,7 @@ export interface Database {
         Row: {
           id: string;
           data_source_id: string | null;
+          dataset_id: string | null;
           owner_id: string;
           connector_type: string;
           config: Json;
@@ -563,6 +591,7 @@ export interface Database {
         Insert: {
           id?: string;
           data_source_id?: string | null;
+          dataset_id?: string | null;
           owner_id: string;
           connector_type: string;
           config: Json;
@@ -579,6 +608,7 @@ export interface Database {
         Update: {
           id?: string;
           data_source_id?: string | null;
+          dataset_id?: string | null;
           owner_id?: string;
           connector_type?: string;
           config?: Json;
@@ -1064,6 +1094,50 @@ export interface Database {
             columns: ["webhook_id"];
             isOneToOne: false;
             referencedRelation: "webhooks";
+            referencedColumns: ["id"];
+          },
+        ];
+      };
+      column_settings: {
+        Row: {
+          id: string;
+          dataset_id: string;
+          column_name: string;
+          owner_id: string;
+          aggregation: string | null;
+          display_format: string | null;
+          format_locale: string | null;
+          created_at: string;
+          updated_at: string;
+        };
+        Insert: {
+          id?: string;
+          dataset_id: string;
+          column_name: string;
+          owner_id: string;
+          aggregation?: string | null;
+          display_format?: string | null;
+          format_locale?: string | null;
+          created_at?: string;
+          updated_at?: string;
+        };
+        Update: {
+          id?: string;
+          dataset_id?: string;
+          column_name?: string;
+          owner_id?: string;
+          aggregation?: string | null;
+          display_format?: string | null;
+          format_locale?: string | null;
+          created_at?: string;
+          updated_at?: string;
+        };
+        Relationships: [
+          {
+            foreignKeyName: "column_settings_dataset_id_fkey";
+            columns: ["dataset_id"];
+            isOneToOne: false;
+            referencedRelation: "datasets";
             referencedColumns: ["id"];
           },
         ];

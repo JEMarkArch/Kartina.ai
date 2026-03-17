@@ -8,6 +8,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { useCanvasStore, type Widget } from "./useCanvasStore";
 import { AlertTriangle } from "lucide-react";
 import { injectFilters } from "@/lib/sql/filter-injector";
+import DataGrid, { type DataGridColumn } from "@/components/ui/data-grid";
 
 const HighchartsWrapper = dynamic(
   () => import("@/components/charts/HighchartsWrapper"),
@@ -67,8 +68,37 @@ export default memo(function WidgetRenderer({ widget, isBuilder, onUpdateContent
   // Stable serialized key for filters to prevent refetching when array reference changes but content doesn't
   const filterKey = useMemo(() => JSON.stringify(activeFilters), [activeFilters]);
 
+  const tableConf = widget.chart_config ?? {};
+  const tableColumns = (tableConf.columns as string[]) ?? [];
+  const tableRows = (tableConf.rows as unknown[][]) ?? [];
+
+  const tableData = useMemo(
+    () =>
+      tableRows.map((row) => {
+        const obj: Record<string, unknown> = {};
+        tableColumns.forEach((col, idx) => {
+          obj[col] = (row as unknown[])[idx] ?? null;
+        });
+        return obj;
+      }),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [JSON.stringify(tableColumns), JSON.stringify(tableRows)]
+  );
+
+  const tableGridColumns = useMemo<DataGridColumn[]>(
+    () =>
+      tableColumns.map((col, idx) => ({
+        id: `col_${idx}`,
+        header: col,
+        accessorKey: col,
+        size: Math.max(100, Math.min(250, col.length * 10 + 40)),
+      })),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [JSON.stringify(tableColumns)]
+  );
+
   useEffect(() => {
-    if (widget.widget_type !== "chart" || !widget.source_query) return;
+    if ((widget.widget_type !== "chart" && widget.widget_type !== "table") || !widget.source_query) return;
 
     let cancelled = false;
     setLoading(true);
@@ -197,6 +227,62 @@ export default memo(function WidgetRenderer({ widget, isBuilder, onUpdateContent
           <p className="mt-1 text-center text-xs text-muted-foreground">
             {widget.text_content}
           </p>
+        )}
+      </div>
+    );
+  }
+
+  if (widget.widget_type === "table") {
+    const title = tableConf.title as string | undefined;
+
+    if (loading) {
+      return (
+        <div className="flex h-full flex-col gap-2 p-4">
+          <Skeleton className="h-4 w-1/3" />
+          <Skeleton className="flex-1" />
+        </div>
+      );
+    }
+
+    const liveData =
+      data && Array.isArray(data) && data.length > 0
+        ? data
+        : tableData;
+
+    const liveColumns =
+      data && Array.isArray(data) && data.length > 0
+        ? Object.keys(data[0]).map((col, idx) => ({
+            id: `col_${idx}`,
+            header: col,
+            accessorKey: col,
+            size: Math.max(100, Math.min(250, col.length * 10 + 40)),
+          }))
+        : tableGridColumns;
+
+    return (
+      <div className="flex h-full w-full flex-col">
+        {title && (
+          <div className="border-b px-3 py-2">
+            <h4 className="text-sm font-semibold">{title}</h4>
+          </div>
+        )}
+        <div className="flex-1 min-h-0 overflow-hidden p-2">
+          <DataGrid
+            columns={liveColumns}
+            data={liveData}
+            enableSorting
+            enableFiltering
+            enableColumnResizing
+            maxHeight="100%"
+            compact
+          />
+        </div>
+        {widget.text_content && (
+          <div className="border-t px-3 py-1.5">
+            <p className="text-xs italic text-muted-foreground">
+              {widget.text_content}
+            </p>
+          </div>
         )}
       </div>
     );

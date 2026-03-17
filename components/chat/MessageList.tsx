@@ -3,12 +3,13 @@
 import { useEffect, useRef, memo } from "react";
 import UserMessage from "./UserMessage";
 import AssistantMessage from "./AssistantMessage";
-import type { Message, ChartPayload } from "./ChatLayout";
+import type { Message, ChartPayload, TablePayload } from "./ChatLayout";
 
 interface MessageListProps {
   messages: Message[];
   isStreaming: boolean;
   onAddToDashboard?: (chart: ChartPayload) => void;
+  onAddTableToDashboard?: (table: TablePayload) => void;
 }
 
 function TypingIndicator() {
@@ -26,7 +27,12 @@ function TypingIndicator() {
   );
 }
 
-export default memo(function MessageList({ messages, isStreaming, onAddToDashboard }: MessageListProps) {
+export default memo(function MessageList({
+  messages,
+  isStreaming,
+  onAddToDashboard,
+  onAddTableToDashboard,
+}: MessageListProps) {
   const bottomRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -64,6 +70,7 @@ export default memo(function MessageList({ messages, isStreaming, onAddToDashboa
                     : (msg.content as { type: string; text?: string }[])
                 }
                 onAddToDashboard={onAddToDashboard}
+                onAddTableToDashboard={onAddTableToDashboard}
               />
             ) : null
           )}

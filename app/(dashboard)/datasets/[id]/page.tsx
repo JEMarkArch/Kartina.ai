@@ -40,6 +40,9 @@ interface DataSource {
   row_count: number;
   last_updated_at: string;
   created_at: string;
+  ingestion_status: string | null;
+  schema_issues: unknown[] | null;
+  storage_path: string | null;
 }
 
 interface ColumnLink {
@@ -191,6 +194,40 @@ export default async function DatasetDetailPage({
     }
   }
 
+  // Fetch taxonomies + violation counts for this dataset's sources
+  const { data: taxonomiesRaw } = sourceIds.length
+    ? await admin
+        .from("dimension_taxonomies")
+        .select("*")
+        .in("data_source_id", sourceIds)
+    : { data: [] };
+
+  const taxonomyRows = (taxonomiesRaw ?? []) as Array<{
+    id: string;
+    column_name: string;
+    delimiter: string;
+    delimiter_mode: string | null;
+    position_delimiters: unknown;
+    expected_levels: number | null;
+    level_definitions: unknown;
+    violation_mode: string | null;
+    data_source_id: string | null;
+  }>;
+
+  const taxonomies = [];
+  for (const tax of taxonomyRows) {
+    const { count } = await admin
+      .from("taxonomy_violations")
+      .select("id", { count: "exact", head: true })
+      .eq("taxonomy_id", tax.id)
+      .eq("status", "open");
+
+    taxonomies.push({
+      ...tax,
+      violation_count: count ?? 0,
+    });
+  }
+
   const createdAt = new Date(ds.created_at).toLocaleDateString(undefined, {
     year: "numeric",
     month: "long",
@@ -232,7 +269,7 @@ export default async function DatasetDetailPage({
               <UploadDialog datasetId={ds.id} datasetName={ds.name}>
                 <Button size="sm">
                   <Plus className="mr-1.5 h-4 w-4" />
-                  Add Data Source
+                  Add File
                 </Button>
               </UploadDialog>
               <DeleteDatasetButton
@@ -267,10 +304,14 @@ export default async function DatasetDetailPage({
             schemaMeta: source.schema_meta ?? [],
             rowCount: source.row_count,
             lastUpdatedAt: source.last_updated_at,
+            ingestionStatus: source.ingestion_status,
+            schemaIssues: source.schema_issues as unknown[] | null,
+            storagePath: source.storage_path,
           }))}
           columnLinks={columnLinks}
           connectedDatasets={connectedDatasets}
           excludedColumns={excludedColumns}
+          taxonomies={taxonomies}
         />
       )}
     </div>

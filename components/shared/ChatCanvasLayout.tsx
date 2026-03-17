@@ -33,6 +33,12 @@ export interface DragChartPayload {
   insightSummary: string;
 }
 
+export interface DragTablePayload {
+  tableConfig: { columns: string[]; rows: unknown[][]; title?: string };
+  sourceQuery: string;
+  insightSummary: string;
+}
+
 interface DashboardOption {
   id: string;
   title: string;
@@ -58,7 +64,9 @@ interface ChatCanvasLayoutProps {
   userId: string;
   datasetId: string;
   pendingChart?: DragChartPayload | null;
+  pendingTable?: DragTablePayload | null;
   onChartAdded?: () => void;
+  onTableAdded?: () => void;
   dashboard?: DashboardData | null;
   isOwner?: boolean;
   chatWidthPercent?: number;
@@ -72,7 +80,9 @@ export default function ChatCanvasLayout({
   userId,
   datasetId,
   pendingChart,
+  pendingTable,
   onChartAdded,
+  onTableAdded,
   dashboard: preloadedDashboard,
   isOwner = true,
   chatWidthPercent = 50,
@@ -92,6 +102,8 @@ export default function ChatCanvasLayout({
   const [showNewForm, setShowNewForm] = useState(false);
   const pendingChartRef = useRef(pendingChart);
   pendingChartRef.current = pendingChart;
+  const pendingTableRef = useRef(pendingTable);
+  pendingTableRef.current = pendingTable;
 
   useEffect(() => {
     if (preloadedDashboard) {
@@ -136,7 +148,6 @@ export default function ChatCanvasLayout({
         position: { x: 0, y: Infinity, w: 12, h: 5 },
         filter_scope: "global",
       };
-      // Small delay to ensure DashboardCanvas has mounted and hydrated the store
       setTimeout(() => {
         useCanvasStore.getState().pushToUndoStack();
         useCanvasStore.getState().addWidget(newWidget);
@@ -144,6 +155,30 @@ export default function ChatCanvasLayout({
       onChartAdded?.();
     },
     [userId, onChartAdded]
+  );
+
+  const addPendingTableToStore = useCallback(
+    (dashId: string) => {
+      const table = pendingTableRef.current;
+      if (!table) return;
+      const newWidget: Widget = {
+        id: crypto.randomUUID(),
+        dashboard_id: dashId,
+        owner_id: userId,
+        widget_type: "table",
+        chart_config: table.tableConfig as unknown as Record<string, unknown>,
+        source_query: table.sourceQuery,
+        text_content: table.insightSummary || null,
+        position: { x: 0, y: Infinity, w: 12, h: 5 },
+        filter_scope: "global",
+      };
+      setTimeout(() => {
+        useCanvasStore.getState().pushToUndoStack();
+        useCanvasStore.getState().addWidget(newWidget);
+      }, 100);
+      onTableAdded?.();
+    },
+    [userId, onTableAdded]
   );
 
   const loadDashboard = useCallback(
@@ -157,6 +192,9 @@ export default function ChatCanvasLayout({
           setSelectedDashboardId(id);
           if (pendingChartRef.current) {
             addPendingChartToStore(id);
+          }
+          if (pendingTableRef.current) {
+            addPendingTableToStore(id);
           }
         }
       }
@@ -202,32 +240,55 @@ export default function ChatCanvasLayout({
     (e: React.DragEvent) => {
       e.preventDefault();
       setDragOver(false);
-      const raw = e.dataTransfer.getData("application/dashboard-chart");
-      if (!raw || !loadedDashboard) return;
-      try {
-        const payload = JSON.parse(raw) as DragChartPayload;
-        pushToUndoStack();
-        const newWidget: Widget = {
-          id: crypto.randomUUID(),
-          dashboard_id: loadedDashboard.id,
-          owner_id: userId,
-          widget_type: "chart",
-          chart_config: payload.chartConfig,
-          source_query: payload.sourceQuery,
-          text_content: payload.insightSummary || null,
-          position: { x: 0, y: Infinity, w: 12, h: 5 },
-          filter_scope: "global",
-        };
-        addWidgetToStore(newWidget);
-      } catch {
-        /* invalid payload */
+      if (!loadedDashboard) return;
+
+      const chartRaw = e.dataTransfer.getData("application/dashboard-chart");
+      if (chartRaw) {
+        try {
+          const payload = JSON.parse(chartRaw) as DragChartPayload;
+          pushToUndoStack();
+          addWidgetToStore({
+            id: crypto.randomUUID(),
+            dashboard_id: loadedDashboard.id,
+            owner_id: userId,
+            widget_type: "chart",
+            chart_config: payload.chartConfig,
+            source_query: payload.sourceQuery,
+            text_content: payload.insightSummary || null,
+            position: { x: 0, y: Infinity, w: 12, h: 5 },
+            filter_scope: "global",
+          });
+        } catch { /* invalid payload */ }
+        return;
+      }
+
+      const tableRaw = e.dataTransfer.getData("application/dashboard-table");
+      if (tableRaw) {
+        try {
+          const payload = JSON.parse(tableRaw) as DragTablePayload;
+          pushToUndoStack();
+          addWidgetToStore({
+            id: crypto.randomUUID(),
+            dashboard_id: loadedDashboard.id,
+            owner_id: userId,
+            widget_type: "table",
+            chart_config: payload.tableConfig as unknown as Record<string, unknown>,
+            source_query: payload.sourceQuery,
+            text_content: payload.insightSummary || null,
+            position: { x: 0, y: Infinity, w: 12, h: 5 },
+            filter_scope: "global",
+          });
+        } catch { /* invalid payload */ }
       }
     },
     [loadedDashboard, userId, addWidgetToStore, pushToUndoStack]
   );
 
   const handleCanvasDragOver = useCallback((e: React.DragEvent) => {
-    if (e.dataTransfer.types.includes("application/dashboard-chart")) {
+    if (
+      e.dataTransfer.types.includes("application/dashboard-chart") ||
+      e.dataTransfer.types.includes("application/dashboard-table")
+    ) {
       e.preventDefault();
       e.dataTransfer.dropEffect = "copy";
       setDragOver(true);

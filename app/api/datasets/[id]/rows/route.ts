@@ -3,12 +3,22 @@ import { getClientContext, handleClientError } from "@/lib/client-context";
 import { requireRole } from "@/lib/permissions";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { executeAdminQuery, executeAdminSql } from "@/lib/sql/admin-query";
+import {
+  buildDatasetUnionSql,
+  type OverlapMode,
+} from "@/lib/sql/build-dataset-union";
 
 interface SchemaMeta {
   name: string;
   original_name?: string;
   type: string;
 }
+
+const NUMERIC_TYPES = new Set([
+  "integer", "int", "int4", "int8", "bigint", "smallint",
+  "numeric", "decimal", "real", "float", "float4", "float8",
+  "double precision", "double", "number", "money",
+]);
 
 export async function GET(
   request: NextRequest,
@@ -37,7 +47,7 @@ export async function GET(
 
     const { data: dataset } = await admin
       .from("datasets")
-      .select("id")
+      .select("id, overlap_mode")
       .eq("id", id)
       .eq("workspace_id", ctx.clientId)
       .single();
@@ -46,10 +56,16 @@ export async function GET(
       return NextResponse.json({ error: "Forbidden" }, { status: 403 });
     }
 
+    const overlapMode: OverlapMode =
+      (dataset as Record<string, unknown>).overlap_mode === "keep_all"
+        ? "keep_all"
+        : "latest_file";
+
     const query = admin
       .from("data_sources")
-      .select("id, table_name, schema_meta")
-      .eq("dataset_id", id);
+      .select("id, table_name, schema_meta, created_at")
+      .eq("dataset_id", id)
+      .or("ingestion_status.eq.ok,ingestion_status.eq.healed,ingestion_status.is.null");
 
     if (sourceId) {
       query.eq("id", sourceId);
@@ -66,7 +82,6 @@ export async function GET(
       return NextResponse.json({ error: "Data source not found" }, { status: 404 });
     }
 
-    // Build unified column list from all sources
     const colMap = new Map<string, SchemaMeta>();
     for (const src of sources) {
       for (const col of (src.schema_meta as unknown as SchemaMeta[]) ?? []) {
@@ -76,8 +91,16 @@ export async function GET(
     const unifiedCols = Array.from(colMap.values());
     const offset = (page - 1) * pageSize;
 
+    const dimColumns = unifiedCols
+      .filter(
+        (c) =>
+          c.name !== "id" &&
+          c.name !== "owner_id" &&
+          !NUMERIC_TYPES.has((c.type ?? "").toLowerCase())
+      )
+      .map((c) => c.name);
+
     if (sources.length === 1) {
-      // Single source — direct query (preserves ctid for editing)
       const source = sources[0];
       const colList = unifiedCols.map((c) => `"${c.name}"`).join(", ");
       const selectCols = colList
@@ -121,31 +144,22 @@ export async function GET(
       });
     }
 
-    // Multiple sources — UNION ALL across all tables (skip tables that don't exist)
     const colNames = unifiedCols.map((c) => c.name);
 
-    function buildSelectForSource(tableName: string, srcSchema: SchemaMeta[]): string {
-      const srcColNames = new Set(srcSchema.map((c) => c.name));
-      const selectParts = colNames.map((cn) =>
-        srcColNames.has(cn) ? `"${cn}"` : `NULL as "${cn}"`
-      );
-      return `SELECT ${selectParts.join(", ")}, ctid::text as _row_ctid, '${tableName}' as _source_table FROM "${tableName}"`;
-    }
-
-    // Verify each table exists before including it
-    const validParts: string[] = [];
+    const validSources: { tableName: string; createdAt: string }[] = [];
     for (const src of sources) {
       try {
         await executeAdminQuery(`SELECT 1 FROM "${src.table_name!}" LIMIT 0`);
-        validParts.push(
-          buildSelectForSource(src.table_name!, (src.schema_meta as unknown as SchemaMeta[]) ?? [])
-        );
+        validSources.push({
+          tableName: src.table_name!,
+          createdAt: src.created_at ?? new Date(0).toISOString(),
+        });
       } catch {
         // Table was dropped — skip it
       }
     }
 
-    if (validParts.length === 0) {
+    if (validSources.length === 0) {
       return NextResponse.json({
         rows: [],
         totalRows: 0,
@@ -157,7 +171,14 @@ export async function GET(
       });
     }
 
-    const unionSql = validParts.join(" UNION ALL ");
+    const unionSql = buildDatasetUnionSql({
+      sources: validSources,
+      columns: colNames,
+      dimColumns,
+      overlapMode,
+      includeCtid: true,
+      includeSourceTable: true,
+    });
 
     let whereClause = "";
     if (search.trim()) {

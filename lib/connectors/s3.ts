@@ -29,6 +29,7 @@ export const S3ConnectorProvider: ConnectorProvider = {
   type: "s3",
   displayName: "Amazon S3",
   icon: "cloud",
+  category: "file",
   configFields: [
     {
       key: "bucket",

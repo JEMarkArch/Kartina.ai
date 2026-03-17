@@ -3,6 +3,7 @@ import { getClientContext, handleClientError } from "@/lib/client-context";
 import { requireRole } from "@/lib/permissions";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { executeAdminQuery } from "@/lib/sql/admin-query";
+import { buildDatasetUnionSql, type OverlapMode } from "@/lib/sql/build-dataset-union";
 
 const NUMERIC_TYPES = new Set([
   "integer", "int", "int4", "int8", "bigint", "smallint",
@@ -10,10 +11,26 @@ const NUMERIC_TYPES = new Set([
   "double precision", "double", "number", "money",
 ]);
 
+const DEFAULT_AGG_FOR_NUMERIC = "SUM";
+
 interface SchemaMeta {
   name: string;
   original_name?: string;
   type: string;
+}
+
+interface ColumnSetting {
+  column_name: string;
+  aggregation: string | null;
+}
+
+interface ColInfo {
+  dsId: string;
+  alias: string;
+  col: SchemaMeta;
+  label: string;
+  isMetric: boolean;
+  agg: string;
 }
 
 export async function GET() {
@@ -27,10 +44,9 @@ export async function GET() {
 
   const admin = createAdminClient();
 
-  // Fetch all datasets with their sources first (column_links is scoped by dataset_id, not workspace_id)
   const { data: datasets } = await admin
     .from("datasets")
-    .select("id, name, data_sources(id, table_name, file_name, schema_meta)")
+    .select("id, name, overlap_mode, data_sources(id, table_name, file_name, schema_meta, created_at, ingestion_status)")
     .eq("workspace_id", ctx.clientId);
 
   if (!datasets?.length) {
@@ -47,12 +63,28 @@ export async function GET() {
     return NextResponse.json({ rows: [], columns: [], totalRows: 0 });
   }
 
+  const { data: allColumnSettings } = await admin
+    .from("column_settings")
+    .select("dataset_id, column_name, aggregation")
+    .in("dataset_id", datasetIds);
+
+  const settingsByDataset = new Map<string, Map<string, string>>();
+  for (const s of (allColumnSettings ?? []) as (ColumnSetting & { dataset_id: string })[]) {
+    if (!s.aggregation) continue;
+    let map = settingsByDataset.get(s.dataset_id);
+    if (!map) {
+      map = new Map();
+      settingsByDataset.set(s.dataset_id, map);
+    }
+    map.set(s.column_name, s.aggregation.toUpperCase());
+  }
+
   try {
-    // Build dataset info map and sourceId → datasetId mapping
     const sourceToDataset = new Map<string, string>();
     const datasetMap = new Map<string, {
       name: string;
-      firstTableName: string;
+      overlapMode: OverlapMode;
+      sources: { tableName: string; createdAt: string }[];
       schema: SchemaMeta[];
     }>();
 
@@ -61,12 +93,20 @@ export async function GET() {
         id: string;
         table_name: string;
         schema_meta: SchemaMeta[];
+        created_at: string;
+        ingestion_status: string | null;
       }[];
 
-      if (!sources.length) continue;
+      const validSources = sources.filter(
+        (s) => !s.ingestion_status || s.ingestion_status === "ok" || s.ingestion_status === "healed"
+      );
+
+      if (!validSources.length) continue;
 
       const colMap = new Map<string, SchemaMeta>();
-      for (const src of sources) {
+      const srcInfos: { tableName: string; createdAt: string }[] = [];
+      for (const src of validSources) {
+        srcInfos.push({ tableName: src.table_name, createdAt: src.created_at });
         for (const col of src.schema_meta ?? []) {
           if (!colMap.has(col.name)) colMap.set(col.name, col);
         }
@@ -75,12 +115,12 @@ export async function GET() {
 
       datasetMap.set(ds.id, {
         name: ds.name,
-        firstTableName: sources[0].table_name,
+        overlapMode: (ds as Record<string, unknown>).overlap_mode as OverlapMode ?? "latest_file",
+        sources: srcInfos,
         schema: Array.from(colMap.values()),
       });
     }
 
-    // Dedupe links to dataset level
     const seenPairs = new Set<string>();
     const dsLinks: { dsAId: string; dsBId: string; colA: string; colB: string; linkType: string }[] = [];
 
@@ -100,7 +140,6 @@ export async function GET() {
       return NextResponse.json({ rows: [], columns: [], totalRows: 0 });
     }
 
-    // Collect excluded columns from all links, mapped to dataset level
     const excludedSet = new Set<string>();
     for (const l of allLinks) {
       const excl = (l.excluded_columns ?? []) as { source_id: string; column: string }[];
@@ -110,7 +149,6 @@ export async function GET() {
       }
     }
 
-    // Build right-side dimension join keys for dedup
     const rightDimKeys = new Set<string>();
     for (const l of dsLinks) {
       const rightDs = datasetMap.get(l.dsBId);
@@ -121,20 +159,50 @@ export async function GET() {
       }
     }
 
-    // Use one table per dataset (the first source's table) as representative
-    const aliases = new Map<string, string>();
-    let idx = 0;
     const involvedDatasets = new Set<string>();
     for (const l of dsLinks) {
       involvedDatasets.add(l.dsAId);
       involvedDatasets.add(l.dsBId);
     }
+
+    const aliases = new Map<string, string>();
+    let idx = 0;
     for (const dsId of involvedDatasets) {
       aliases.set(dsId, `t${idx++}`);
     }
 
-    // Build SELECT columns labeled by dataset name
-    const selectCols: { sql: string; label: string }[] = [];
+    const datasetSubqueries = new Map<string, string>();
+
+    for (const dsId of involvedDatasets) {
+      const ds = datasetMap.get(dsId);
+      if (!ds) continue;
+
+      const aggSettings = settingsByDataset.get(dsId) ?? new Map<string, string>();
+
+      const visibleCols = ds.schema.filter(
+        (c) => c.name !== "id" && c.name !== "owner_id"
+      );
+      const visibleColNames = visibleCols.map((c) => c.name);
+
+      const dimColNames = visibleCols
+        .filter((c) => {
+          const isNumeric = NUMERIC_TYPES.has((c.type ?? "").toLowerCase());
+          const configuredAgg = aggSettings.get(c.name);
+          return !configuredAgg && !isNumeric;
+        })
+        .map((c) => c.name);
+
+      const unionSql = buildDatasetUnionSql({
+        sources: ds.sources,
+        columns: visibleColNames,
+        dimColumns: dimColNames,
+        overlapMode: ds.overlapMode ?? "latest_file",
+      });
+
+      datasetSubqueries.set(dsId, `(${unionSql})`);
+    }
+
+    const outputCols: ColInfo[] = [];
     const usedLabels = new Set<string>();
 
     for (const dsId of involvedDatasets) {
@@ -142,11 +210,17 @@ export async function GET() {
       if (!ds) continue;
       const alias = aliases.get(dsId)!;
       const dsLabel = ds.name.slice(0, 25);
+      const aggSettings = settingsByDataset.get(dsId) ?? new Map<string, string>();
 
       for (const col of ds.schema) {
         if (col.name === "id" || col.name === "owner_id") continue;
         if (rightDimKeys.has(`${dsId}::${col.name}`)) continue;
         if (excludedSet.has(`${dsId}::${col.name}`)) continue;
+
+        const isNumeric = NUMERIC_TYPES.has((col.type ?? "").toLowerCase());
+        const configuredAgg = aggSettings.get(col.name);
+        const isMetric = !!configuredAgg || isNumeric;
+        const agg = configuredAgg ?? (isNumeric ? DEFAULT_AGG_FOR_NUMERIC : "");
 
         const displayName = col.original_name ?? col.name;
         let label = `${displayName} (${dsLabel})`;
@@ -156,18 +230,22 @@ export async function GET() {
           label = `${label} ${suf}`;
         }
         usedLabels.add(label);
-        selectCols.push({ sql: `${alias}."${col.name}" as "${label}"`, label });
+
+        outputCols.push({ dsId, alias, col, label, isMetric, agg });
       }
     }
 
-    // Build FROM clause
+    const innerSelectParts = outputCols.map(
+      (c) => `${c.alias}."${c.col.name}" as "${c.label}"`
+    );
+
     const firstDsId = dsLinks[0].dsAId;
-    const firstDs = datasetMap.get(firstDsId);
-    if (!firstDs) {
+    const firstSubquery = datasetSubqueries.get(firstDsId);
+    if (!firstSubquery) {
       return NextResponse.json({ rows: [], columns: [], totalRows: 0 });
     }
 
-    let fromClause = `"${firstDs.firstTableName}" ${aliases.get(firstDsId)}`;
+    let fromClause = `${firstSubquery} ${aliases.get(firstDsId)}`;
     const joined = new Set([firstDsId]);
 
     for (const l of dsLinks) {
@@ -176,8 +254,8 @@ export async function GET() {
 
       if (joined.has(joinDsId)) continue;
 
-      const joinDs = datasetMap.get(joinDsId);
-      if (!joinDs) continue;
+      const joinSubquery = datasetSubqueries.get(joinDsId);
+      if (!joinSubquery) continue;
 
       const joinAlias = aliases.get(joinDsId)!;
       const existAlias = aliases.get(existDsId)!;
@@ -191,20 +269,43 @@ export async function GET() {
       const fromCol = joined.has(l.dsAId) ? l.colA : l.colB;
       const toCol = joined.has(l.dsAId) ? l.colB : l.colA;
 
-      fromClause += ` ${keyword} "${joinDs.firstTableName}" ${joinAlias} ON ${existAlias}."${fromCol}" = ${joinAlias}."${toCol}"`;
+      fromClause += ` ${keyword} ${joinSubquery} ${joinAlias} ON ${existAlias}."${fromCol}" = ${joinAlias}."${toCol}"`;
       joined.add(joinDsId);
     }
 
-    const sql = `SELECT ${selectCols.map((c) => c.sql).join(", ")} FROM ${fromClause} LIMIT 50`;
-    const rows = (await executeAdminQuery(sql)) as unknown as Record<string, unknown>[];
+    const innerSql = `SELECT ${innerSelectParts.join(", ")} FROM ${fromClause}`;
 
-    const countSql = `SELECT count(*)::int as total FROM ${fromClause}`;
+    const dimOutputCols = outputCols.filter((c) => !c.isMetric);
+    const metricOutputCols = outputCols.filter((c) => c.isMetric);
+
+    let finalSql: string;
+    let countSql: string;
+
+    if (dimOutputCols.length === 0) {
+      const outerSelect = metricOutputCols.map(
+        (c) => `${c.agg}("${c.label}") as "${c.label}"`
+      );
+      finalSql = `SELECT ${outerSelect.join(", ")} FROM (${innerSql}) _joined LIMIT 50`;
+      countSql = `SELECT 1 as total`;
+    } else {
+      const outerSelect = [
+        ...dimOutputCols.map((c) => `"${c.label}"`),
+        ...metricOutputCols.map((c) => `${c.agg}("${c.label}") as "${c.label}"`),
+      ];
+      const groupByCols = dimOutputCols.map((c) => `"${c.label}"`);
+
+      finalSql = `SELECT ${outerSelect.join(", ")} FROM (${innerSql}) _joined GROUP BY ${groupByCols.join(", ")} ORDER BY ${groupByCols[0]} LIMIT 50`;
+      countSql = `SELECT count(*)::int as total FROM (SELECT 1 FROM (${innerSql}) _joined GROUP BY ${groupByCols.join(", ")}) _cnt`;
+    }
+
+    const rows = (await executeAdminQuery(finalSql)) as unknown as Record<string, unknown>[];
+
     const countResult = (await executeAdminQuery(countSql)) as unknown as { total: number }[] | null;
     const totalRows = Array.isArray(countResult) ? countResult[0]?.total ?? 0 : 0;
 
     return NextResponse.json({
       rows: rows ?? [],
-      columns: selectCols.map((c) => c.label),
+      columns: outputCols.map((c) => c.label),
       totalRows,
     });
   } catch (err: unknown) {

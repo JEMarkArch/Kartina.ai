@@ -30,6 +30,7 @@ export const HttpConnectorProvider: ConnectorProvider = {
   type: "http",
   displayName: "HTTP / URL",
   icon: "globe",
+  category: "file",
   configFields: [
     {
       key: "url",

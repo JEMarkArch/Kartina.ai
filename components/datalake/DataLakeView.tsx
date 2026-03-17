@@ -25,6 +25,7 @@ import {
   File,
   EyeOff,
 } from "lucide-react";
+import DataGrid, { type DataGridColumn } from "@/components/ui/data-grid";
 
 // ─── Types ────────────────────────────────────────────────────────
 
@@ -359,6 +360,40 @@ export default function DataLakeView({ userId }: { userId: string }) {
     return map;
   }, [datasetLinks]);
 
+  const previewGridColumns = useMemo<DataGridColumn[]>(() => {
+    return previewCols.map((col) => {
+      const lc = col.toLowerCase();
+      const looksNumeric =
+        lc.includes("cost") || lc.includes("spend") || lc.includes("impression") ||
+        lc.includes("click") || lc.includes("revenue") || lc.includes("count") ||
+        lc.includes("total") || lc.includes("amount") || lc.includes("budget") ||
+        lc.includes("cpm") || lc.includes("cpc") || lc.includes("ctr") || lc.includes("roas");
+      const looksDate =
+        lc.includes("date") || lc.includes("time") || lc === "day" || lc === "month" ||
+        lc === "created_at" || lc === "updated_at";
+
+      let colType = "text";
+      if (looksNumeric) colType = "numeric";
+      else if (looksDate) colType = "date";
+
+      const sampleVal = previewRows.length > 0 ? previewRows[0][col] : null;
+      if (colType === "text" && sampleVal != null) {
+        const str = String(sampleVal);
+        if (!isNaN(Number(str)) && str.trim() !== "") colType = "numeric";
+        else if (!isNaN(Date.parse(str)) && /\d{4}/.test(str)) colType = "date";
+      }
+
+      return {
+        id: col,
+        header: col,
+        accessorKey: col,
+        type: colType,
+        size: 160,
+        meta: { colType },
+      };
+    });
+  }, [previewCols, previewRows]);
+
   function getWireColorForCol(datasetId: string, colName: string): string | null {
     const link = datasetLinks.find(
       (l) =>
@@ -683,34 +718,16 @@ export default function DataLakeView({ userId }: { userId: string }) {
               </CardContent>
             </Card>
           ) : (
-            <div className="overflow-auto rounded-lg border" style={{ maxHeight: "60vh" }}>
-              <table className="w-full border-collapse text-xs">
-                <thead className="sticky top-0 z-10 bg-muted">
-                  <tr>
-                    {previewCols.map((col, ci) => (
-                      <th key={ci} className="whitespace-nowrap border-b px-3 py-2 text-left font-medium">
-                        {col}
-                      </th>
-                    ))}
-                  </tr>
-                </thead>
-                <tbody>
-                  {previewRows.map((row, i) => (
-                    <tr key={i} className="border-b last:border-0 hover:bg-muted/30">
-                      {previewCols.map((col, ci) => (
-                        <td key={ci} className="max-w-xs truncate px-3 py-1.5">
-                          {row[col] != null ? (
-                            String(row[col])
-                          ) : (
-                            <span className="italic text-muted-foreground/50">NULL</span>
-                          )}
-                        </td>
-                      ))}
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
+            <DataGrid
+              columns={previewGridColumns}
+              data={previewRows}
+              showRowNumbers
+              enableSorting
+              enableFiltering
+              enableColumnResizing
+              maxHeight="60vh"
+              emptyMessage="No matching rows — check your join keys across datasets."
+            />
           )}
         </div>
       )}

@@ -4,7 +4,7 @@ export interface Widget {
   id: string;
   dashboard_id: string;
   owner_id: string;
-  widget_type: "chart" | "text" | "filter" | "title" | "image";
+  widget_type: "chart" | "table" | "text" | "filter" | "title" | "image";
   chart_config: Record<string, unknown>;
   text_content: string | null;
   source_query: string | null;

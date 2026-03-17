@@ -8,6 +8,7 @@ import Papa from "papaparse";
 import * as XLSX from "xlsx";
 import { XMLParser } from "fast-xml-parser";
 import type { Json } from "@/lib/supabase/database.types";
+import { validateIncomingSchema, type ColumnDef } from "@/lib/schema-validator";
 
 const PG_TYPE_MAP: Record<string, string> = {
   string: "text",
@@ -244,9 +245,7 @@ export async function POST(request: Request) {
     dataset = created;
   }
 
-  // If adding to an existing dataset, fetch the schema of the first source for validation
-  type SchemaCol = { name: string; original_name: string; type: string };
-  let existingSchema: SchemaCol[] | null = null;
+  let existingSchema: ColumnDef[] | null = null;
   if (existingDatasetId) {
     const { data: existingSources } = await admin
       .from("data_sources")
@@ -255,16 +254,18 @@ export async function POST(request: Request) {
       .limit(1);
 
     if (existingSources?.length) {
-      existingSchema = (existingSources[0].schema_meta ?? []) as SchemaCol[];
+      existingSchema = (existingSources[0].schema_meta ?? []) as ColumnDef[];
     }
   }
 
   const sources: Array<{
     id: string;
     fileName: string;
-    tableName: string;
+    tableName: string | null;
     rowCount: number;
     columnCount: number;
+    schemaIssues?: unknown[];
+    ingestionStatus?: string;
   }> = [];
   const warnings: string[] = [];
 
@@ -307,53 +308,72 @@ export async function POST(request: Request) {
       }
     }
 
-    // ── Schema compatibility check when adding to existing dataset ──
+    // ── Schema validation when adding to existing dataset ──
     if (existingSchema && existingSchema.length > 0) {
-      const existingCols = new Map(
-        existingSchema.map((c) => [c.name, c.type])
-      );
-      const newColSet = new Set(safeHeaders);
+      const incomingCols: ColumnDef[] = safeHeaders.map((h, i) => ({
+        name: h,
+        type: resolvedTypes[h],
+        original_name: headers[i],
+      }));
 
-      // Check for EXTRA columns not in the existing schema — reject these
-      const extraCols = safeHeaders.filter((h) => !existingCols.has(h));
-      if (extraCols.length > 0) {
-        warnings.push(
-          `${file.name} rejected: contains columns not in existing schema: ${extraCols.join(", ")}. ` +
-          `All files in a dataset must have the same shape to preserve joins.`
-        );
-        continue;
-      }
+      const schemaResult = validateIncomingSchema(existingSchema, incomingCols);
 
-      // Check for MISSING columns — fill them with defaults
-      const NUMERIC_PG_TYPES = new Set(["numeric", "integer", "int4", "int8", "bigint", "smallint", "real", "float4", "float8", "double precision", "money"]);
-      const missingCols: string[] = [];
-
-      for (const [colName, colType] of existingCols) {
-        if (colName === "id" || colName === "owner_id") continue;
-        if (!newColSet.has(colName)) {
-          missingCols.push(colName);
-          // Add the missing column to headers/types so the table has the right shape
-          const colIdx = safeHeaders.length;
-          safeHeaders = [...safeHeaders, colName];
-          headers = [...headers, colName];
-          resolvedTypes[colName] = colType;
-
-          // Fill rows with default values
-          const defaultVal = NUMERIC_PG_TYPES.has(colType) ? 0 : null;
-          for (const row of rows) {
-            (row as unknown[])[colIdx] = defaultVal;
-          }
-        }
-      }
-
-      if (missingCols.length > 0) {
-        const fills = missingCols.map((c) => {
-          const t = existingCols.get(c) ?? "text";
-          return `${c} (${NUMERIC_PG_TYPES.has(t) ? "filled with 0" : "filled with NULL"})`;
+      if (schemaResult.status !== "ok") {
+        // Upload the raw file so it can be downloaded/healed later
+        const storagePath = `${user.id}/${dataset.id}/${file.name}`;
+        await admin.storage.from("datasets").upload(storagePath, buffer, {
+          contentType: file.type || "application/octet-stream",
+          upsert: false,
         });
-        warnings.push(
-          `${file.name}: missing columns were auto-filled: ${fills.join(", ")}`
-        );
+
+        const schemaMeta = headers.map((h, idx) => {
+          const colValues = rows.map((r) => r[idx]);
+          const nonNull = colValues.filter((v) => v != null && v !== "");
+          const unique = new Set(nonNull.map(String));
+          const sorted = [...nonNull].sort();
+          return {
+            name: safeHeaders[idx],
+            original_name: h,
+            type: resolvedTypes[safeHeaders[idx]],
+            distinct_count: unique.size,
+            min: sorted[0] ?? null,
+            max: sorted[sorted.length - 1] ?? null,
+            sample_values: [...unique].slice(0, 5),
+          };
+        });
+
+        const { data: source, error: sourceError } = await admin
+          .from("data_sources")
+          .insert({
+            dataset_id: dataset.id,
+            owner_id: user.id,
+            file_name: file.name,
+            file_type: fileType,
+            storage_path: storagePath,
+            table_name: null,
+            schema_meta: schemaMeta as unknown as Json,
+            row_count: rows.length,
+            ingestion_status: "schema_mismatch",
+            schema_issues: schemaResult.issues as unknown as Json,
+          })
+          .select()
+          .single();
+
+        if (sourceError) {
+          warnings.push(`Record creation failed for ${file.name}: ${sourceError.message}`);
+        } else {
+          sources.push({
+            id: source.id,
+            fileName: file.name,
+            tableName: null,
+            rowCount: rows.length,
+            columnCount: headers.length,
+            schemaIssues: schemaResult.issues,
+            ingestionStatus: "schema_mismatch",
+          });
+        }
+        warnings.push(`${file.name}: ${schemaResult.summary}`);
+        continue;
       }
     }
 

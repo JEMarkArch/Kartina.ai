@@ -1,8 +1,10 @@
 "use client";
 
-import { memo, useState, useCallback, lazy, Suspense } from "react";
+import { memo, useState, useCallback, useMemo, lazy, Suspense } from "react";
 import ChartCard from "./ChartCard";
-import type { ChartPayload } from "./ChatLayout";
+import TableCard from "./TableCard";
+import DataGrid from "@/components/ui/data-grid";
+import type { ChartPayload, TablePayload } from "./ChatLayout";
 import { ChevronRight, Database, AlertCircle, Copy, Check } from "lucide-react";
 import { cn } from "@/lib/utils";
 
@@ -32,6 +34,7 @@ type Block = ContentBlock | ToolResultBlock;
 interface AssistantMessageProps {
   content: Block[] | string;
   onAddToDashboard?: (chart: ChartPayload) => void;
+  onAddTableToDashboard?: (table: TablePayload) => void;
 }
 
 function CollapsibleSql({
@@ -46,6 +49,27 @@ function CollapsibleSql({
   const [open, setOpen] = useState(false);
   const rowCount = result?.rows?.length ?? 0;
   const hasError = !!error;
+
+  const gridColumns = useMemo(() => {
+    if (!result?.columns) return [];
+    return result.columns.map((col, idx) => ({
+      id: `col_${idx}`,
+      header: col,
+      accessorKey: col,
+      size: Math.max(80, Math.min(220, col.length * 10 + 30)),
+    }));
+  }, [result?.columns]);
+
+  const gridData = useMemo(() => {
+    if (!result?.columns || !result?.rows) return [];
+    return result.rows.slice(0, 200).map((row) => {
+      const obj: Record<string, unknown> = {};
+      result.columns.forEach((col, idx) => {
+        obj[col] = row[idx] ?? null;
+      });
+      return obj;
+    });
+  }, [result?.columns, result?.rows]);
 
   return (
     <div className="my-2 overflow-hidden rounded-lg border bg-muted/30">
@@ -88,40 +112,21 @@ function CollapsibleSql({
             </p>
           )}
 
-          {result && result.columns?.length > 0 && result.rows?.length > 0 && (
-            <div className="overflow-x-auto">
-              <table className="w-full text-xs">
-                <thead>
-                  <tr className="border-b bg-muted/50">
-                    {result.columns.map((col) => (
-                      <th key={col} className="px-3 py-1.5 text-left font-medium">
-                        {col}
-                      </th>
-                    ))}
-                  </tr>
-                </thead>
-                <tbody>
-                  {result.rows.slice(0, 50).map((row, i) => (
-                    <tr key={i} className="border-b last:border-0">
-                      {row.map((cell, j) => (
-                        <td key={j} className="max-w-[200px] truncate px-3 py-1.5">
-                          {cell === null ? (
-                            <span className="text-muted-foreground">null</span>
-                          ) : (
-                            String(cell)
-                          )}
-                        </td>
-                      ))}
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-              {result.rows.length > 50 && (
-                <p className="px-3 py-1 text-xs text-muted-foreground">
-                  Showing 50 of {result.rows.length} rows
-                </p>
-              )}
-            </div>
+          {gridData.length > 0 && (
+            <DataGrid
+              columns={gridColumns}
+              data={gridData}
+              enableSorting
+              enableFiltering
+              enableColumnResizing
+              maxHeight="300px"
+              compact
+            />
+          )}
+          {result && result.rows.length > 200 && (
+            <p className="px-3 py-1 text-xs text-muted-foreground">
+              Showing 200 of {result.rows.length} rows
+            </p>
           )}
         </div>
       )}
@@ -223,7 +228,11 @@ function MarkdownText({ text }: { text: string }) {
   );
 }
 
-function renderBlocks(blocks: Block[], onAddToDashboard?: (chart: ChartPayload) => void) {
+function renderBlocks(
+  blocks: Block[],
+  onAddToDashboard?: (chart: ChartPayload) => void,
+  onAddTableToDashboard?: (table: TablePayload) => void
+) {
   const elements: React.ReactNode[] = [];
   const toolResults = new Map<string, ToolResultBlock>();
 
@@ -322,6 +331,36 @@ function renderBlocks(blocks: Block[], onAddToDashboard?: (chart: ChartPayload) 
             />
           </div>
         );
+      } else if (cb.name === "render_table") {
+        const tableConfig = result?.result?.tableConfig
+          ? (result.result.tableConfig as { columns: string[]; rows: unknown[][]; title?: string })
+          : (input?.table_config as { columns: string[]; rows: unknown[][]; title?: string }) ?? { columns: [], rows: [] };
+        const insightSummary =
+          typeof result?.result?.insightSummary === "string"
+            ? result.result.insightSummary
+            : typeof input?.insight_summary === "string"
+              ? input.insight_summary
+              : "";
+
+        elements.push(
+          <div key={i}>
+            <TableCard
+              tableConfig={tableConfig}
+              insightSummary={insightSummary}
+              sourceQuery={lastSqlQuery}
+              onAddToDashboard={
+                onAddTableToDashboard
+                  ? () =>
+                      onAddTableToDashboard({
+                        tableConfig,
+                        sourceQuery: lastSqlQuery,
+                        insightSummary,
+                      })
+                  : undefined
+              }
+            />
+          </div>
+        );
       }
     }
   }
@@ -329,7 +368,7 @@ function renderBlocks(blocks: Block[], onAddToDashboard?: (chart: ChartPayload) 
   return elements;
 }
 
-export default memo(function AssistantMessage({ content, onAddToDashboard }: AssistantMessageProps) {
+export default memo(function AssistantMessage({ content, onAddToDashboard, onAddTableToDashboard }: AssistantMessageProps) {
   const blocks = typeof content === "string" ? [{ type: "text", text: content }] : content;
   const [copied, setCopied] = useState(false);
 
@@ -352,7 +391,7 @@ export default memo(function AssistantMessage({ content, onAddToDashboard }: Ass
         AI
       </div>
       <div className="min-w-0 max-w-[85%] space-y-2">
-        {Array.isArray(blocks) ? renderBlocks(blocks as Block[], onAddToDashboard) : (
+        {Array.isArray(blocks) ? renderBlocks(blocks as Block[], onAddToDashboard, onAddTableToDashboard) : (
           <MarkdownText text={String(content)} />
         )}
         <div className="flex items-center gap-1 opacity-0 transition-opacity group-hover/msg:opacity-100">

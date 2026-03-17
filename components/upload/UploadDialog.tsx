@@ -11,12 +11,19 @@ import {
 } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { Loader2, CheckCircle2 } from "lucide-react";
+import {
+  Loader2,
+  CheckCircle2,
+  FileSpreadsheet,
+  Plug,
+} from "lucide-react";
 import UploadDropzone from "./UploadDropzone";
 import PreviewTable from "./PreviewTable";
 import { parseFile } from "@/lib/parsers";
+import { ConnectorSetup } from "@/components/connectors/ConnectorSetup";
 
-type Step = "upload" | "preview" | "uploading" | "done";
+type SourceMode = "file" | "connector";
+type Step = "choose" | "upload" | "preview" | "uploading" | "done" | "connector";
 
 interface ParsedData {
   headers: string[];
@@ -39,7 +46,8 @@ export default function UploadDialog({
 }: UploadDialogProps) {
   const router = useRouter();
   const [open, setOpen] = useState(false);
-  const [step, setStep] = useState<Step>("upload");
+  const [step, setStep] = useState<Step>("choose");
+  const [sourceMode, setSourceMode] = useState<SourceMode | null>(null);
   const [files, setFiles] = useState<File[]>([]);
   const [parsedData, setParsedData] = useState<ParsedData[]>([]);
   const [datasetName, setDatasetName] = useState(existingDatasetName ?? "");
@@ -51,7 +59,8 @@ export default function UploadDialog({
   const isAddingToExisting = !!existingDatasetId;
 
   function reset() {
-    setStep("upload");
+    setStep("choose");
+    setSourceMode(null);
     setFiles([]);
     setParsedData([]);
     setDatasetName(existingDatasetName ?? "");
@@ -138,6 +147,10 @@ export default function UploadDialog({
     }
   }
 
+  function handleConnectorComplete(_connectorId: string) {
+    setStep("done");
+  }
+
   function handleOpenChange(next: boolean) {
     if (!next && step === "done") {
       router.refresh();
@@ -146,24 +159,96 @@ export default function UploadDialog({
     if (!next) reset();
   }
 
+  function selectSource(mode: SourceMode) {
+    setSourceMode(mode);
+    if (mode === "file") {
+      setStep("upload");
+    } else {
+      setStep("connector");
+    }
+  }
+
+  const dialogWidth =
+    step === "preview"
+      ? "max-w-4xl"
+      : step === "connector"
+        ? "max-w-2xl"
+        : "max-w-lg";
+
   const triggerContent = trigger ?? children;
 
   return (
     <Dialog open={open} onOpenChange={handleOpenChange}>
       {triggerContent && <DialogTrigger>{triggerContent}</DialogTrigger>}
 
-      <DialogContent className={step === "preview" ? "max-w-4xl" : "max-w-lg"}>
+      <DialogContent className={dialogWidth}>
         <DialogHeader>
           <DialogTitle>
-            {step === "upload" && (isAddingToExisting ? "Add Data Source" : "Upload Data")}
+            {step === "choose" &&
+              (isAddingToExisting ? "Add Data Source" : "New Dataset")}
+            {step === "upload" &&
+              (isAddingToExisting ? "Add Data Source" : "Upload Data")}
             {step === "preview" && "Preview & Configure"}
             {step === "uploading" && "Uploading..."}
-            {step === "done" && "Upload Complete"}
+            {step === "connector" && "Connect Data Source"}
+            {step === "done" &&
+              (sourceMode === "connector"
+                ? "Connector Created"
+                : "Upload Complete")}
           </DialogTitle>
         </DialogHeader>
 
+        {step === "choose" && (
+          <div className="grid grid-cols-2 gap-4">
+            <button
+              type="button"
+              onClick={() => selectSource("file")}
+              className="group flex flex-col items-center gap-3 rounded-lg border-2 border-dashed p-6 text-center transition-all hover:border-primary hover:bg-primary/5"
+            >
+              <div className="rounded-xl bg-secondary p-3 transition-colors group-hover:bg-primary/10">
+                <FileSpreadsheet className="h-8 w-8 text-muted-foreground transition-colors group-hover:text-primary" />
+              </div>
+              <div>
+                <p className="font-medium">Upload File</p>
+                <p className="mt-1 text-xs text-muted-foreground">
+                  Upload CSV, Excel, JSON, or other data files
+                </p>
+              </div>
+            </button>
+            <button
+              type="button"
+              onClick={() => selectSource("connector")}
+              className="group flex flex-col items-center gap-3 rounded-lg border-2 border-dashed p-6 text-center transition-all hover:border-primary hover:bg-primary/5"
+            >
+              <div className="rounded-xl bg-secondary p-3 transition-colors group-hover:bg-primary/10">
+                <Plug className="h-8 w-8 text-muted-foreground transition-colors group-hover:text-primary" />
+              </div>
+              <div>
+                <p className="font-medium">Connect Data Source</p>
+                <p className="mt-1 text-xs text-muted-foreground">
+                  Connect to S3, databases, Google Sheets, and more
+                </p>
+              </div>
+            </button>
+          </div>
+        )}
+
         {step === "upload" && (
-          <UploadDropzone onFilesAccepted={handleFilesAccepted} />
+          <div className="space-y-3">
+            <UploadDropzone onFilesAccepted={handleFilesAccepted} />
+            <div className="flex justify-start">
+              <Button
+                variant="ghost"
+                size="sm"
+                onClick={() => {
+                  setSourceMode(null);
+                  setStep("choose");
+                }}
+              >
+                Back
+              </Button>
+            </div>
+          </div>
         )}
 
         {step === "preview" && (
@@ -228,13 +313,38 @@ export default function UploadDialog({
           </div>
         )}
 
+        {step === "connector" && (
+          <div className="space-y-4">
+            {!isAddingToExisting && (
+              <div>
+                <label className="mb-1 block text-sm font-medium">
+                  Dataset Name
+                </label>
+                <Input
+                  value={datasetName}
+                  onChange={(e) => setDatasetName(e.target.value)}
+                  placeholder="My Dataset"
+                />
+              </div>
+            )}
+            <ConnectorSetup
+              inline
+              datasetId={existingDatasetId}
+              datasetName={isAddingToExisting ? existingDatasetName : datasetName || undefined}
+              onComplete={handleConnectorComplete}
+            />
+          </div>
+        )}
+
         {step === "done" && (
           <div className="flex flex-col items-center gap-3 py-8">
             <CheckCircle2 className="h-8 w-8 text-green-500" />
             <p className="text-sm font-medium">
-              {isAddingToExisting
-                ? "Data source added!"
-                : "Dataset uploaded successfully!"}
+              {sourceMode === "connector"
+                ? "Connector created and syncing!"
+                : isAddingToExisting
+                  ? "Data source added!"
+                  : "Dataset uploaded successfully!"}
             </p>
             {warnings.length > 0 && (
               <div className="w-full rounded border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800 dark:border-amber-800 dark:bg-amber-950/30 dark:text-amber-300">
@@ -246,7 +356,7 @@ export default function UploadDialog({
                 </ul>
               </div>
             )}
-            {newDatasetId && !isAddingToExisting && (
+            {newDatasetId && !isAddingToExisting && sourceMode === "file" && (
               <a
                 href={`/datasets/${newDatasetId}`}
                 className="text-sm text-primary underline"

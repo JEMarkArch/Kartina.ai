@@ -11,6 +11,7 @@ interface DiscoverRequest {
   columnName: string;
   delimiter: string;
   levelPosition: number;
+  raw?: boolean;
 }
 
 export async function POST(
@@ -72,19 +73,25 @@ export async function POST(
     }
 
     const escapedDelimiter = delimiter.replace(/'/g, "''");
-    const rows = await executeAdminQuery(
-      `SELECT TRIM(split_part("${columnName}", '${escapedDelimiter}', ${levelPosition + 1})) as segment,
-              COUNT(*) as cnt
-       FROM "${source.table_name}"
-       WHERE "${columnName}" IS NOT NULL
-       GROUP BY segment
-       ORDER BY cnt DESC
-       LIMIT 500`
-    );
+    const sqlQuery = `SELECT TRIM(split_part("${columnName}", '${escapedDelimiter}', ${levelPosition + 1})) as segment, COUNT(*) as cnt FROM "${source.table_name}" WHERE "${columnName}" IS NOT NULL GROUP BY segment ORDER BY cnt DESC LIMIT 500`;
+    const rows = await executeAdminQuery(sqlQuery);
 
     const distinctValues = (
       rows as Array<{ segment: string; cnt: number }>
     ).filter((r) => r.segment.length > 0);
+
+    // Raw mode: return SQL + results without AI classification
+    const url = new URL(request.url);
+    if (url.searchParams.get("raw") === "true" || body.raw === true) {
+      return NextResponse.json({
+        sql: sqlQuery,
+        values: distinctValues.map((v) => ({
+          value: v.segment,
+          count: typeof v.cnt === "number" ? v.cnt : parseInt(String(v.cnt), 10),
+        })),
+        total: distinctValues.length,
+      });
+    }
 
     const anthropic = new Anthropic();
     const response = await anthropic.messages.create({

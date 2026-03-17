@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useRef, useCallback, useEffect } from "react";
+import { useState, useRef, useCallback, useEffect, useMemo } from "react";
 import Link from "next/link";
 import {
   Card,
@@ -21,9 +21,19 @@ import {
   EyeOff,
   ChevronDown,
   ChevronRight,
+  AlertTriangle,
+  Settings2,
 } from "lucide-react";
 import DataSourceActions from "./DataSourceActions";
 import DataTableView from "./DataTableView";
+import { AggregationSelect } from "./AggregationSelect";
+import { DateFormatSelect } from "./DateFormatSelect";
+import { TaxonomyDialog } from "./TaxonomyDialog";
+import { TaxonomyErrorsTab } from "./TaxonomyErrorsTab";
+import OverlapSettings from "./OverlapSettings";
+import FileSchemaBadge, { type SchemaIssue } from "./FileSchemaBadge";
+import type { TaxonomyConfig } from "./TaxonomyManager";
+import type { DateTimeFormatConfig } from "@/components/ui/data-grid";
 
 interface SchemaMeta {
   name: string;
@@ -43,6 +53,9 @@ interface SourceInfo {
   schemaMeta: SchemaMeta[];
   rowCount: number;
   lastUpdatedAt: string;
+  ingestionStatus?: string | null;
+  schemaIssues?: unknown[] | null;
+  storagePath?: string | null;
 }
 
 interface ColumnLink {
@@ -68,6 +81,25 @@ interface ExcludedCol {
   column: string;
 }
 
+interface ColumnSettingState {
+  aggregation: string | null;
+  displayFormat: string | null;
+  formatLocale: string | null;
+}
+
+export interface TaxonomyInfo {
+  id: string;
+  column_name: string;
+  delimiter: string;
+  delimiter_mode: string | null;
+  position_delimiters: unknown;
+  expected_levels: number | null;
+  level_definitions: unknown;
+  violation_mode: string | null;
+  data_source_id: string | null;
+  violation_count?: number;
+}
+
 interface DatasetTabsProps {
   datasetId: string;
   datasetName: string;
@@ -75,7 +107,19 @@ interface DatasetTabsProps {
   columnLinks?: ColumnLink[];
   connectedDatasets?: ConnectedDataset[];
   excludedColumns?: ExcludedCol[];
+  taxonomies?: TaxonomyInfo[];
 }
+
+const NUMERIC_TYPES = new Set([
+  "int", "int2", "int4", "int8", "integer", "bigint", "smallint",
+  "numeric", "decimal", "float", "float4", "float8", "real",
+  "double precision", "money",
+]);
+
+const DATE_TYPES = new Set([
+  "date", "timestamp", "timestamptz", "timestamp with time zone",
+  "timestamp without time zone", "time", "timetz",
+]);
 
 const WIRE_COLORS = [
   "#3b82f6", "#ef4444", "#22c55e", "#f59e0b", "#8b5cf6",
@@ -93,11 +137,70 @@ export default function DatasetTabs({
   columnLinks = [],
   connectedDatasets = [],
   excludedColumns = [],
+  taxonomies = [],
 }: DatasetTabsProps) {
-  type TabId = "schema" | "files" | "data" | "joins";
+  type TabId = "schema" | "files" | "data" | "joins" | "taxonomy_errors";
   const [activeTab, setActiveTab] = useState<TabId>("schema");
   const [activeSourceFilter, setActiveSourceFilter] = useState<string | null>(null);
   const [expandedFiles, setExpandedFiles] = useState<Set<string>>(new Set());
+
+  const [columnSettings, setColumnSettings] = useState<
+    Record<string, ColumnSettingState>
+  >({});
+  const [taxonomyDialogCol, setTaxonomyDialogCol] = useState<string | null>(null);
+  const [taxonomyMap, setTaxonomyMap] = useState<Record<string, TaxonomyInfo>>(() => {
+    const map: Record<string, TaxonomyInfo> = {};
+    for (const t of taxonomies) map[t.column_name] = t;
+    return map;
+  });
+
+  const totalViolations = Object.values(taxonomyMap).reduce(
+    (sum, t) => sum + (t.violation_count ?? 0),
+    0
+  );
+
+  const dateTimeFormats = useMemo(() => {
+    const map: Record<string, DateTimeFormatConfig> = {};
+    for (const [colName, cs] of Object.entries(columnSettings)) {
+      if (cs.displayFormat) {
+        map[colName] = {
+          displayFormat: cs.displayFormat,
+          formatLocale: cs.formatLocale,
+        };
+      }
+    }
+    return map;
+  }, [columnSettings]);
+
+  useEffect(() => {
+    let cancelled = false;
+    fetch(`/api/datasets/${datasetId}/column-settings`)
+      .then((r) => r.json())
+      .then((data) => {
+        if (cancelled) return;
+        const map: Record<string, ColumnSettingState> = {};
+        for (const s of data.settings ?? []) {
+          map[s.column_name] = {
+            aggregation: s.aggregation,
+            displayFormat: s.display_format,
+            formatLocale: s.format_locale,
+          };
+        }
+        setColumnSettings(map);
+      })
+      .catch(() => {});
+    return () => { cancelled = true; };
+  }, [datasetId]);
+
+  const updateColumnSetting = useCallback(
+    (colName: string, updates: Partial<ColumnSettingState>) => {
+      setColumnSettings((prev) => ({
+        ...prev,
+        [colName]: { ...prev[colName], ...updates } as ColumnSettingState,
+      }));
+    },
+    []
+  );
 
   // Build unified schema (merged across all files)
   const unifiedSchema = (() => {
@@ -113,6 +216,64 @@ export default function DatasetTabs({
     return Array.from(colMap.values());
   })();
 
+  const firstSourceId = sources[0]?.id ?? "";
+
+  function getColumnCategory(type: string): "numeric" | "date" | "text" {
+    const t = type.toLowerCase();
+    if (NUMERIC_TYPES.has(t)) return "numeric";
+    if (DATE_TYPES.has(t)) return "date";
+    return "text";
+  }
+
+  function buildTaxonomyConfig(tax: TaxonomyInfo): TaxonomyConfig {
+    const rawLevels = tax.level_definitions;
+    const levelDefs: TaxonomyConfig["levelDefinitions"] = [];
+    if (Array.isArray(rawLevels)) {
+      for (const item of rawLevels) {
+        const obj = item as Record<string, unknown>;
+        levelDefs.push({
+          position: typeof obj.position === "number" ? obj.position : levelDefs.length,
+          label: typeof obj.label === "string" ? obj.label : `Level ${levelDefs.length + 1}`,
+          mode: obj.mode === "constrained" ? "constrained" : "free_text",
+          validValues: Array.isArray(obj.validValues)
+            ? (obj.validValues as string[]).map(String)
+            : Array.isArray(obj.valid_values)
+              ? (obj.valid_values as string[]).map(String)
+              : [],
+          valuesSource: typeof obj.valuesSource === "string"
+            ? obj.valuesSource
+            : typeof obj.values_source === "string"
+              ? obj.values_source
+              : null,
+        });
+      }
+    }
+
+    const rawPosDels = tax.position_delimiters;
+    const posDels: TaxonomyConfig["positionDelimiters"] = [];
+    if (Array.isArray(rawPosDels)) {
+      for (const item of rawPosDels) {
+        const obj = item as Record<string, unknown>;
+        posDels.push({
+          position: typeof obj.position === "number" ? obj.position : posDels.length,
+          delimiter: typeof obj.delimiter === "string" ? obj.delimiter : "_",
+        });
+      }
+    }
+
+    return {
+      taxonomyId: tax.id,
+      delimiterMode:
+        (tax.delimiter_mode as "global" | "position_specific") ?? "global",
+      delimiter: tax.delimiter,
+      positionDelimiters: posDels,
+      expectedLevels: tax.expected_levels ?? 0,
+      levelDefinitions: levelDefs,
+      violationMode:
+        (tax.violation_mode as "flag" | "exclude" | "include_only") ?? "flag",
+    };
+  }
+
   const tabs: { id: TabId; label: string; icon: typeof Table2; badge?: number }[] = [
     { id: "schema", label: "Schema", icon: Columns3, badge: unifiedSchema.length || undefined },
     { id: "files", label: "Files", icon: FileSpreadsheet, badge: sources.length || undefined },
@@ -122,6 +283,12 @@ export default function DatasetTabs({
       label: "Joins",
       icon: Link2,
       badge: columnLinks.length || undefined,
+    },
+    {
+      id: "taxonomy_errors",
+      label: "Taxonomy Errors",
+      icon: AlertTriangle,
+      badge: totalViolations || undefined,
     },
   ];
 
@@ -216,25 +383,76 @@ export default function DatasetTabs({
                       <th className="px-3 py-2 text-left font-medium">Type</th>
                       <th className="px-3 py-2 text-left font-medium">Distinct</th>
                       <th className="px-3 py-2 text-left font-medium">Sample Values</th>
+                      <th className="px-3 py-2 text-left font-medium">Settings</th>
                     </tr>
                   </thead>
                   <tbody>
-                    {unifiedSchema.map((col) => (
-                      <tr key={col.name} className="border-b last:border-0">
-                        <td className="px-3 py-2 font-mono text-xs">
-                          {col.original_name ?? col.name}
-                        </td>
-                        <td className="px-3 py-2">
-                          <Badge variant="secondary" className="text-xs">{col.type}</Badge>
-                        </td>
-                        <td className="px-3 py-2 text-muted-foreground">
-                          {col.distinct_count?.toLocaleString() ?? "—"}
-                        </td>
-                        <td className="max-w-xs truncate px-3 py-2 text-xs text-muted-foreground">
-                          {col.sample_values?.slice(0, 3).map(String).join(", ") ?? "—"}
-                        </td>
-                      </tr>
-                    ))}
+                    {unifiedSchema.map((col) => {
+                      const category = getColumnCategory(col.type);
+                      const cs = columnSettings[col.name];
+                      return (
+                        <tr key={col.name} className="border-b last:border-0">
+                          <td className="px-3 py-2 font-mono text-xs">
+                            {col.original_name ?? col.name}
+                          </td>
+                          <td className="px-3 py-2">
+                            <Badge variant="secondary" className="text-xs">{col.type}</Badge>
+                          </td>
+                          <td className="px-3 py-2 text-muted-foreground">
+                            {col.distinct_count?.toLocaleString() ?? "—"}
+                          </td>
+                          <td className="max-w-xs truncate px-3 py-2 text-xs text-muted-foreground">
+                            {col.sample_values?.slice(0, 3).map(String).join(", ") ?? "—"}
+                          </td>
+                          <td className="px-3 py-2">
+                            {category === "numeric" && (
+                              <AggregationSelect
+                                datasetId={datasetId}
+                                columnName={col.name}
+                                currentValue={cs?.aggregation ?? null}
+                                onUpdated={(agg) =>
+                                  updateColumnSetting(col.name, {
+                                    aggregation: agg,
+                                  })
+                                }
+                              />
+                            )}
+                            {category === "date" && (
+                              <DateFormatSelect
+                                datasetId={datasetId}
+                                columnName={col.name}
+                                currentFormat={cs?.displayFormat ?? null}
+                                currentLocale={cs?.formatLocale ?? null}
+                                sampleValue={
+                                  col.sample_values?.[0]
+                                    ? String(col.sample_values[0])
+                                    : null
+                                }
+                                onUpdated={(fmt, loc) =>
+                                  updateColumnSetting(col.name, {
+                                    displayFormat: fmt,
+                                    formatLocale: loc,
+                                  })
+                                }
+                              />
+                            )}
+                            {category === "text" && (
+                              <Button
+                                variant="outline"
+                                size="sm"
+                                className="h-7 text-xs"
+                                onClick={() => setTaxonomyDialogCol(col.name)}
+                              >
+                                <Settings2 className="mr-1 h-3 w-3" />
+                                {taxonomyMap[col.name]
+                                  ? "Edit Taxonomy"
+                                  : "Taxonomy"}
+                              </Button>
+                            )}
+                          </td>
+                        </tr>
+                      );
+                    })}
                   </tbody>
                 </table>
               </div>
@@ -247,9 +465,61 @@ export default function DatasetTabs({
         </Card>
       )}
 
+      {/* Taxonomy dialog */}
+      {taxonomyDialogCol && (
+        <TaxonomyDialog
+          datasetId={datasetId}
+          dataSourceId={firstSourceId}
+          columnName={taxonomyDialogCol}
+          sampleValues={
+            unifiedSchema
+              .find((c) => c.name === taxonomyDialogCol)
+              ?.sample_values?.map(String) ?? []
+          }
+          initialConfig={
+            taxonomyMap[taxonomyDialogCol]
+              ? buildTaxonomyConfig(taxonomyMap[taxonomyDialogCol])
+              : null
+          }
+          open={!!taxonomyDialogCol}
+          onOpenChange={(open) => {
+            if (!open) setTaxonomyDialogCol(null);
+          }}
+          onSaved={(result) => {
+            setTaxonomyMap((prev) => ({
+              ...prev,
+              [taxonomyDialogCol]: {
+                ...(prev[taxonomyDialogCol] ?? {
+                  id: result.taxonomy_id,
+                  column_name: taxonomyDialogCol,
+                  delimiter: "",
+                  delimiter_mode: "global",
+                  position_delimiters: null,
+                  expected_levels: null,
+                  level_definitions: [],
+                  violation_mode: "flag",
+                  data_source_id: firstSourceId,
+                }),
+                id: result.taxonomy_id,
+                violation_count: result.violation_count,
+              },
+            }));
+          }}
+          onDeleted={() => {
+            setTaxonomyMap((prev) => {
+              const next = { ...prev };
+              delete next[taxonomyDialogCol];
+              return next;
+            });
+            setTaxonomyDialogCol(null);
+          }}
+        />
+      )}
+
       {/* Files view — per-file details with actions */}
       {activeTab === "files" && (
         <div className="space-y-4">
+          <OverlapSettings datasetId={datasetId} />
           {sources.map((source) => {
             const lastUpdated = new Date(
               source.lastUpdatedAt
@@ -294,6 +564,16 @@ export default function DatasetTabs({
                   </div>
                 </CardHeader>
                 <CardContent className="space-y-3">
+                  {source.ingestionStatus && source.ingestionStatus !== "ok" && (
+                    <FileSchemaBadge
+                      datasetId={datasetId}
+                      sourceId={source.id}
+                      status={source.ingestionStatus}
+                      issues={(source.schemaIssues ?? []) as SchemaIssue[]}
+                      storagePath={source.storagePath ?? null}
+                      onStatusChange={() => window.location.reload()}
+                    />
+                  )}
                   <div className="flex items-center gap-2">
                     <Button
                       variant="outline"
@@ -329,6 +609,7 @@ export default function DatasetTabs({
                         datasetId={datasetId}
                         sourceId={source.id}
                         sourceName={source.fileName}
+                        dateTimeFormats={dateTimeFormats}
                       />
                     </div>
                   )}
@@ -352,9 +633,21 @@ export default function DatasetTabs({
                   ? sources.find((s) => s.id === activeSourceFilter)?.fileName ?? datasetName
                   : `${datasetName} (All Files)`
               }
+              dateTimeFormats={dateTimeFormats}
             />
           </CardContent>
         </Card>
+      )}
+
+      {/* Taxonomy Errors view */}
+      {activeTab === "taxonomy_errors" && (
+        <TaxonomyErrorsTab
+          datasetId={datasetId}
+          taxonomies={Object.values(taxonomyMap).filter((t) => t.id)}
+          onOpenTaxonomyConfig={(colName) => {
+            setTaxonomyDialogCol(colName);
+          }}
+        />
       )}
 
       {/* Joins view — node graph */}

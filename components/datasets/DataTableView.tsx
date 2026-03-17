@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, useMemo } from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
@@ -16,6 +16,10 @@ import {
   Loader2,
   Save,
 } from "lucide-react";
+import DataGrid, {
+  type DataGridColumn,
+  type DateTimeFormatConfig,
+} from "@/components/ui/data-grid";
 
 interface ColumnMeta {
   name: string;
@@ -35,6 +39,7 @@ interface DataTableViewProps {
   datasetId: string;
   sourceId?: string;
   sourceName: string;
+  dateTimeFormats?: Record<string, DateTimeFormatConfig>;
 }
 
 const HIDDEN_COLS = new Set(["id", "owner_id", "_row_ctid", "_source_table"]);
@@ -43,6 +48,7 @@ export default function DataTableView({
   datasetId,
   sourceId,
   sourceName,
+  dateTimeFormats,
 }: DataTableViewProps) {
   const [rows, setRows] = useState<Record<string, unknown>[]>([]);
   const [columns, setColumns] = useState<ColumnMeta[]>([]);
@@ -222,6 +228,89 @@ export default function DataTableView({
     setEditMode(!editMode);
   }
 
+  const gridColumns = useMemo<DataGridColumn[]>(() => {
+    return visibleColumns.map((col) => ({
+      id: col.name,
+      header: col.original_name ?? col.name,
+      accessorKey: col.name,
+      type: col.type,
+      dateTimeFormat: dateTimeFormats?.[col.name] ?? null,
+      size: 150,
+      cell: editMode
+        ? (value: unknown, row: Record<string, unknown>) => {
+            const rowIdx = rows.indexOf(row);
+            const rowCtid = getRowCtid(row);
+            const isEditing =
+              editingCell?.rowIdx === rowIdx && editingCell?.col === col.name;
+            const pending = getCellPending(rowCtid, col.name);
+            const displayValue = pending
+              ? pending.newValue
+              : String(value ?? "");
+
+            if (isEditing) {
+              return (
+                <div className="flex items-center gap-1" onClick={(e) => e.stopPropagation()}>
+                  <input
+                    ref={editInputRef}
+                    type="text"
+                    value={editValue}
+                    onChange={(e) => setEditValue(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter") handleCellSave();
+                      if (e.key === "Escape") handleCellCancel();
+                      if (e.key === "Tab") {
+                        e.preventDefault();
+                        handleCellSave();
+                        const colIdx = visibleColumns.findIndex(
+                          (c) => c.name === col.name
+                        );
+                        const nextCol = visibleColumns[colIdx + 1];
+                        if (nextCol) {
+                          setTimeout(() => handleCellClick(rowIdx, nextCol.name), 0);
+                        } else if (rowIdx + 1 < rows.length) {
+                          setTimeout(() =>
+                            handleCellClick(rowIdx + 1, visibleColumns[0].name), 0
+                          );
+                        }
+                      }
+                    }}
+                    className="h-6 w-full min-w-[80px] rounded border border-primary bg-background px-1 text-xs outline-none ring-1 ring-primary/30"
+                  />
+                  <button
+                    onClick={(e) => { e.stopPropagation(); handleCellSave(); }}
+                    className="shrink-0 rounded p-0.5 text-green-600 hover:bg-green-100"
+                  >
+                    <Check className="h-3 w-3" />
+                  </button>
+                  <button
+                    onClick={(e) => { e.stopPropagation(); handleCellCancel(); }}
+                    className="shrink-0 rounded p-0.5 text-red-500 hover:bg-red-100"
+                  >
+                    <X className="h-3 w-3" />
+                  </button>
+                </div>
+              );
+            }
+
+            return (
+              <span
+                className={`block truncate ${pending ? "font-medium text-amber-700 dark:text-amber-300" : ""} ${editMode ? "cursor-pointer" : ""}`}
+                onClick={() => handleCellClick(rowIdx, col.name)}
+              >
+                {displayValue || (
+                  <span className="italic text-muted-foreground/50">null</span>
+                )}
+              </span>
+            );
+          }
+        : undefined,
+      meta: { colType: col.type },
+    }));
+  }, [
+    visibleColumns, editMode, editingCell, editValue, pendingEdits,
+    rows, dateTimeFormats,
+  ]);
+
   return (
     <div className="space-y-3">
       {/* Toolbar */}
@@ -328,150 +417,21 @@ export default function DataTableView({
       )}
 
       {/* Table */}
-      <div
-        className="overflow-auto rounded border"
-        style={{ maxHeight: "70vh" }}
-      >
-        <table className="w-full border-collapse text-sm">
-          <thead className="sticky top-0 z-10 bg-muted">
-            <tr>
-              <th className="border-b px-3 py-2 text-left text-xs font-medium text-muted-foreground">
-                #
-              </th>
-              {visibleColumns.map((col) => (
-                <th
-                  key={col.name}
-                  className="whitespace-nowrap border-b px-3 py-2 text-left text-xs font-medium"
-                >
-                  <span>{col.original_name ?? col.name}</span>
-                  <span className="ml-1 text-[10px] text-muted-foreground">
-                    {col.type}
-                  </span>
-                </th>
-              ))}
-            </tr>
-          </thead>
-          <tbody>
-            {loading ? (
-              <tr>
-                <td
-                  colSpan={visibleColumns.length + 1}
-                  className="py-12 text-center text-sm text-muted-foreground"
-                >
-                  <Loader2 className="mx-auto h-5 w-5 animate-spin" />
-                </td>
-              </tr>
-            ) : rows.length === 0 ? (
-              <tr>
-                <td
-                  colSpan={visibleColumns.length + 1}
-                  className="py-12 text-center text-sm text-muted-foreground"
-                >
-                  {search ? "No rows match your search." : "No data found."}
-                </td>
-              </tr>
-            ) : (
-              rows.map((row, rowIdx) => {
-                const rowNum = (page - 1) * pageSize + rowIdx + 1;
-                const rowCtid = getRowCtid(row);
-                return (
-                  <tr
-                    key={rowCtid || `${page}-${rowIdx}`}
-                    className="border-b last:border-0 hover:bg-muted/30"
-                  >
-                    <td className="px-3 py-1.5 text-xs tabular-nums text-muted-foreground">
-                      {rowNum}
-                    </td>
-                    {visibleColumns.map((col) => {
-                      const isEditing =
-                        editingCell?.rowIdx === rowIdx &&
-                        editingCell?.col === col.name;
-                      const pending = getCellPending(rowCtid, col.name);
-                      const displayValue = pending
-                        ? pending.newValue
-                        : String(row[col.name] ?? "");
-
-                      return (
-                        <td
-                          key={col.name}
-                          className={`relative max-w-xs px-3 py-1.5 text-xs ${
-                            editMode && !isEditing
-                              ? "cursor-pointer hover:bg-primary/5"
-                              : ""
-                          } ${pending ? "bg-amber-50 dark:bg-amber-950/20" : ""}`}
-                          onClick={() => handleCellClick(rowIdx, col.name)}
-                        >
-                          {isEditing ? (
-                            <div className="flex items-center gap-1">
-                              <input
-                                ref={editInputRef}
-                                type="text"
-                                value={editValue}
-                                onChange={(e) => setEditValue(e.target.value)}
-                                onKeyDown={(e) => {
-                                  if (e.key === "Enter") handleCellSave();
-                                  if (e.key === "Escape") handleCellCancel();
-                                  if (e.key === "Tab") {
-                                    e.preventDefault();
-                                    handleCellSave();
-                                    const colIdx = visibleColumns.findIndex(
-                                      (c) => c.name === col.name
-                                    );
-                                    const nextCol = visibleColumns[colIdx + 1];
-                                    if (nextCol) {
-                                      setTimeout(() =>
-                                        handleCellClick(rowIdx, nextCol.name), 0
-                                      );
-                                    } else if (rowIdx + 1 < rows.length) {
-                                      setTimeout(() =>
-                                        handleCellClick(
-                                          rowIdx + 1,
-                                          visibleColumns[0].name
-                                        ), 0
-                                      );
-                                    }
-                                  }
-                                }}
-                                className="h-6 w-full min-w-[80px] rounded border border-primary bg-background px-1 text-xs outline-none ring-1 ring-primary/30"
-                              />
-                              <button
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  handleCellSave();
-                                }}
-                                className="shrink-0 rounded p-0.5 text-green-600 hover:bg-green-100"
-                              >
-                                <Check className="h-3 w-3" />
-                              </button>
-                              <button
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  handleCellCancel();
-                                }}
-                                className="shrink-0 rounded p-0.5 text-red-500 hover:bg-red-100"
-                              >
-                                <X className="h-3 w-3" />
-                              </button>
-                            </div>
-                          ) : (
-                            <span className="block truncate">
-                              {displayValue || (
-                                <span className="italic text-muted-foreground/50">
-                                  null
-                                </span>
-                              )}
-                            </span>
-                          )}
-                        </td>
-                      );
-                    })}
-                  </tr>
-                );
-              })
-            )}
-          </tbody>
-        </table>
-      </div>
+      {loading ? (
+        <div className="flex items-center justify-center rounded border py-12">
+          <Loader2 className="h-5 w-5 animate-spin text-muted-foreground" />
+        </div>
+      ) : (
+        <DataGrid
+          columns={gridColumns}
+          data={rows}
+          showRowNumbers
+          enableSorting
+          enableFiltering
+          enableColumnResizing
+          emptyMessage={search ? "No rows match your search." : "No data found."}
+        />
+      )}
 
       {/* Pagination */}
       {totalPages > 1 && (
